@@ -1,0 +1,2913 @@
+-- AI Auto Play Evade (BAN HOP - TUONG THICH DIEN THOAI + PC)
+-- * Phan AI CHAY / LAI / CAMERA: lay NGUYEN tu ban GOC THAT (quet 16 huong, camera xoay gioi han TURN_SPEED, giu W, A/D tren khong; KHONG ep WalkSpeed/van toc). Auto nhay chi spam khi chay du toc do JUMP_SPEED_DEFAULT (33)
+-- * Cac nut bat/tat + tinh nang (hitbox, cuu nguoi, leo cau thang, tu dong dong bang ket qua, guc, antilag...): giu nguyen cua ban nang cap
+-- * THEM: Antilag TOAN DIEN [K], tu dong Join Game, GUI moi (thu gon/dong/nut noi/keo xoa)
+-- * MOI (DIEN THOAI):
+--     - Tu nhan biet thiet bi cam ung (IS_MOBILE). Tren dien thoai AI di chuyen bang Humanoid:Move (khong phu thuoc ban phim ao W/A/D)
+--     - Khong chuyen sang che do "mouse" neu executor khong co mousemoverel (giu che do camera)
+--     - Nut/chu to hon, bo cap phim tat, giam tan suat quet de bot lag, nut bat/tat bam bang tay
+--     - Cuu nguoi: them du phong fireproximityprompt khi khong gui duoc phim E
+-- Phim tat (PC): Z bat/tat AI | U an/hien menu | H nhay | J hitbox | L antilag | K antilag toan dien | N dong bang ket qua | B guc
+
+-- ===== DON BAN CU: moi lan execute, ban cu bi dung va xoa hoan toan =====
+local env = (getgenv and getgenv()) or _G
+local MYGEN = (tonumber(env.EvadeAutoPlayGen) or 0) + 1
+env.EvadeAutoPlayGen = MYGEN
+
+if env.EvadeAutoPlayStop then
+    pcall(env.EvadeAutoPlayStop)
+    env.EvadeAutoPlayStop = nil
+end
+pcall(function() game:GetService("RunService"):UnbindFromRenderStep("EvadeAISteer") end)
+pcall(function()
+    local V = game:GetService("VirtualInputManager")
+    for _, k in ipairs({ Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D, Enum.KeyCode.Space }) do
+        V:SendKeyEvent(false, k, false, game)
+    end
+end)
+for _, c in ipairs(workspace:GetChildren()) do
+    if c.Name == "EvadeAIHitboxes" or c.Name == "EvadeSafeZone" then
+        pcall(function() c:Destroy() end)
+    end
+end
+
+local RUNNING = true
+local CONNS = {}
+local killSelf
+local function track(c)
+    CONNS[#CONNS + 1] = c
+    return c
+end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local StarterGui = game:GetService("StarterGui")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
+local GuiService = game:GetService("GuiService")
+local PathfindingService = game:GetService("PathfindingService")
+local SoundService = game:GetService("SoundService")
+local VIM
+pcall(function() VIM = game:GetService("VirtualInputManager") end)
+
+-- ============================================================
+-- =============== KHU VUC CHINH SUA (CAU HINH) ===============
+-- ============================================================
+-- LUU Y: cac dong duoi day CO Y khong dung "local" (de khong vuot 200 bien local).
+
+-- ---- PHIM TAT ----
+KEY_BOT = Enum.KeyCode.Z
+KEY_GUI = Enum.KeyCode.U
+KEY_JUMP = Enum.KeyCode.H
+KEY_HITBOX = Enum.KeyCode.J
+KEY_AL_FULL = Enum.KeyCode.L
+KEY_AL_ULTRA = Enum.KeyCode.K        -- antilag toan dien (tat render 3D)
+KEY_AUTOCLOSE = Enum.KeyCode.N
+KEY_AUTOJOIN = Enum.KeyCode.V        -- bat/tat tu dong bam JOIN GAME o menu (chi hoat dong khi AI dang BAT)
+KEY_DOWNED = Enum.KeyCode.B
+
+-- ---- AUTO NHAY (ban goc) ----
+JUMP_SPEED_DEFAULT = 33    -- toc do (studs/s): bat H xong, chay toi toc do nay thi moi tu nhay (co dinh, khong chinh tren menu)
+JUMP_STOPS_WITH_BOT = true
+
+-- ---- HITBOX NEXTBOT ----
+ZONE_DEFAULT_ON = true
+HB_PAD = 20
+HB_PAD_Y = 10              -- hitbox keo dai xuong duoi than nextbot them bao nhieu studs
+HB_ATTACH_DELAY = 0.6
+HB_SOLID = true
+HB_DETECT_MARGIN = 1.5
+HB_VISIBLE = true
+HB_COLOR_MATCH = Color3.fromRGB(255, 60, 60)
+HB_COLOR_OTHER = Color3.fromRGB(255, 170, 40)
+HB_COLOR_TOUCH = Color3.fromRGB(60, 255, 120)
+CHAR_R, CHAR_H = 1.6, 2.6
+ZONE_MIN_ESCAPE = 110
+ZONE_MAX_SPEED = 150
+ZONE_RESPONSE = 45
+
+-- ---- KHI GUC / HET TRAN ----
+AUTO_DOWNED_DEFAULT = true
+AUTO_CLOSE_DEFAULT = true
+AUTO_JOIN_DEFAULT = true
+JOIN_TEXTS = { "JOIN GAME", "Join Game", "Join game" }   -- chu tren nut vao tran o menu chinh
+GUI_SCAN_EVERY = 1.0
+RESULT_MARKERS = {
+    "Bảng xếp hạng", "BẢNG XẾP HẠNG", "TỔNG QUAN", "Tổng quan", "Phần thưởng", "PHẦN THƯỞNG",
+    "Leaderboard", "LEADERBOARD", "Overview", "OVERVIEW",
+}
+RESULT_CLOSE_TEXTS = {
+    "THOÁT", "Thoát", "EXIT", "Exit", "CLOSE", "Close", "ĐÓNG", "Đóng", "DONE", "Done",
+}
+DOWNED_TEXTS = {
+    "Chờ hồi sinh", "chờ hồi sinh", "CHỜ HỒI SINH", "Cho hoi sinh",
+    "Waiting for revive", "Waiting to be revived",
+}
+
+-- ---- NE NEXTBOT ----
+TRIGGER_BASE = 25
+TRIGGER_K = 1.1
+TRIGGER_MAX = 90
+PREDICT_T = 1.3
+PLAN_SPEED = 26
+
+-- ---- DI CHUYEN (GIA TRI CUA BAN GOC) ----
+TURN_SPEED = 12            -- rad/giay, toc do xoay camera
+HOP_MAX_H = 5.5            -- vat can thap hon so nay thi NHAY QUA, cao hon thi coi la tuong
+HOP_DIST = 8               -- vat can nam trong khoang nay phia truoc thi nhay
+MAX_DROP = 18              -- ha xuong toi da bao nhieu studs van coi la di duoc
+CELL = 14                  -- kich thuoc o ghi nho noi da di qua
+AIR_DEADZONE = 0.10        -- rad (~6 do): lech it hon thi khong nhan A/D tren khong
+AIR_SWAP_AD = false        -- doi thanh true neu tren khong bot be nguoc huong
+
+-- ---- QUET HUONG (GIA TRI CUA BAN GOC) ----
+DECIDE_EVERY = 0.12        -- chon lai huong moi bao nhieu giay
+SCAN_DIST = 50             -- quet xa toi da bao nhieu studs moi huong
+SCAN_STEP = 5              -- khoang cach giua cac mau quet
+SCAN_ANGLES = 16           -- 16 huong (22.5 do)
+INFO_EVERY = 0.25
+
+-- ---- AI CUU NGUOI ----
+RESCUE_DEFAULT_ON = true
+KEY_RESCUE = Enum.KeyCode.G          -- bat/tat AI cuu nguoi
+KEY_DUMP = Enum.KeyCode.F            -- in thong tin nhan vat/nguoi choi/UI ra console (F9) + clipboard
+KEY_CARRY = Enum.KeyCode.Q           -- phim nhac / tha nguoi
+KEY_REVIVE = Enum.KeyCode.E          -- phim cuu
+KEY_CLIMB = Enum.KeyCode.E           -- phim leo cau thang (game ghi [Y] nhung that ra la E)
+RESCUE_MAX_DIST = 1e9      -- quet nguoi guc TOAN SERVER (dat so nho de gioi han khoang cach)
+RESCUE_REACH = 6           -- toi gan nguoi gục khoang nay thi nhan Q
+RESCUE_Q_HOLD = 0.25       -- giu phim Q bao lau (giay)
+RESCUE_BOT_NEAR = 45       -- bo qua nguoi gục neu co nextbot trong khoang nay
+RESCUE_SAFE_DIST = 90      -- coi la an toan khi nextbot gan nhat xa hon so nay...
+RESCUE_SAFE_TIME = 2.0     -- ...lien tuc bao nhieu giay
+RESCUE_ABORT_BOT_DIST = 40 -- dang cuu ma nextbot toi gan hon so nay thi bo, nhac nguoi chay tiep
+RESCUE_REVIVE_HOLD = 4.0   -- giu E moi lan bao lau (giay)
+RESCUE_TIMEOUT = 70        -- qua lau thi bo cuoc nguoi do
+DOWNED_ATTRS = { "downed", "isdowned", "knocked", "isknocked", "incapacitated", "isincapacitated", "down" }
+PROMPT_TEXTS = { "revive", "hồi sinh", "hoi sinh", "HỒI SINH", "HOI SINH", "Revive", "REVIVE", "Hồi sinh", "Hồi Sinh" }
+
+-- ---- DI DAO NGAU HUNG (khong chay vien map nua) ----
+WANDER_ON = false                 -- (tat) di dao ngau hung; bat lai neu muon
+WANDER_MIN, WANDER_MAX = 50, 140  -- chon diem den ngau nhien cach nguoi khoang nay (studs)
+WANDER_TIMEOUT = 35               -- qua lau chua toi thi chon diem khac
+WANDER_LADDER_CHANCE = 0.25       -- moi lan chon diem moi, co bao nhieu % chon di leo cau thang
+
+-- ---- HIGHLIGHT NGUOI GUC (de kiem tra code nhan dien) ----
+HIGHLIGHT_DOWNED = true
+HL_COLOR_DOWNED = Color3.fromRGB(255, 220, 40)   -- VANG: nguoi dang guc
+HL_COLOR_TARGET = Color3.fromRGB(60, 255, 120)   -- XANH LA: nguoi AI dang di cuu
+
+-- ---- LEO CAU THANG ----
+LADDER_ON = true                 -- AI tu tim cau thang de leo khi ket duoi ho / muon len cao
+LADDER_TEXTS = { "leo", "trèo", "treo", "climb", "ladder" }   -- chu tren nut tuong tac cua cau thang
+TRAP_RADIUS = 28                 -- chay quanh trong ban kinh nay...
+TRAP_TIME = 10                   -- ...suot chung nay giay => coi la bi ket
+LADDER_MAX_DIST = 150            -- khi bi ket: tim cau thang trong khoang nay
+LADDER_EXPLORE_EVERY = 0        -- moi bao nhieu giay thi chu dong leo 1 cau thang gan (0 = tat)
+
+-- ---- ANTILAG THUONG [L] ----
+AL_FULLBRIGHT = true
+
+-- ---- ANTILAG TOAN DIEN [K] ----
+AL_ULTRA_RENDER_OFF = false  -- true: tat han render 3D (man hinh den). false: van ve hinh (thay nguoi choi tro trui)
+AL_ULTRA_FPSCAP = 0          -- gioi han FPS khi bat (0 = khong dong vao FPS cap)
+AL_ULTRA_MUTE = true         -- tat tieng (Sound.Volume = 0)
+AL_ULTRA_STOP_ANIMS = true   -- dung animation cua nguoi choi khac + nextbot (khong anh huong nhan vat cua ban)
+
+-- ---- DIEN THOAI ----
+-- Tu nhan biet: co man hinh cam ung va khong co ban phim => dien thoai/may tinh bang.
+-- Neu nhan sai, dat tay: MOBILE_FORCE = true (ep dien thoai) hoac false (ep PC). De nil = tu dong.
+MOBILE_FORCE = nil
+MOBILE_USE_MOVE = true       -- dien thoai: di chuyen bang Humanoid:Move thay vi phim ao W/A/D (on dinh hon tren cam ung)
+
+IS_MOBILE = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+if MOBILE_FORCE ~= nil then IS_MOBILE = MOBILE_FORCE and true or false end
+USE_MOVE = (IS_MOBILE and MOBILE_USE_MOVE) or (VIM == nil)
+if IS_MOBILE then
+    -- giam tai CPU tren may yeu
+    DECIDE_EVERY = 0.16
+    GUI_SCAN_EVERY = 1.5
+    INFO_EVERY = 0.5
+end
+
+-- ============================================================
+-- ================= HET KHU VUC CHINH SUA ====================
+-- ============================================================
+
+local lp = Players.LocalPlayer
+local STATE = { on = false }
+local JUMP = { on = false, active = false }
+local AL = { full = false, ultra = false }
+local jumpSpeed = JUMP_SPEED_DEFAULT
+local HOPT, SPEED, AIR, fleeing, STUCK = 0, 0, false, false, 0
+local KEYERR, DIAGERR = nil, nil
+local aimErr = 0
+local curHead, curHop, curReach = nil, nil, 0
+local zoneOn = ZONE_DEFAULT_ON
+local AUTO_DOWNED_ON = AUTO_DOWNED_DEFAULT
+local AUTO_CLOSE_ON = AUTO_CLOSE_DEFAULT
+local AUTO_JOIN_ON = AUTO_JOIN_DEFAULT
+local PUSH_T = 0
+local fps = 60
+local RBINFO = ""
+local PROF = { dec = 0, hb = 0, rs = 0 }
+local DOWNED, downReason = false, ""
+local GF = { resOpen = false, closeBtn = nil, downedUI = false, joinOpen = false, joinBtn = nil, joinStale = false }
+local PAUSED = false
+local camMode = "cam" -- "cam": ghi thang vao camera | "mouse": xoay bang mousemoverel (tu chuyen khi game ghi de camera, CHI khi co mousemoverel)
+local WANDER = { goal = nil, t0 = 0 }
+local LAD = { state = "idle", goal = nil, hold = false, climb = false, target = nil, tries = 0,
+              t0 = 0, t1 = 0, startY = 0, bestY = 0, lastRise = 0, cool = 0, lastEnd = os.clock() }
+local RESC = {
+    on = RESCUE_DEFAULT_ON, state = "idle", victim = nil, goal = nil, hold = false,
+    tries = 0, t0 = 0, t1 = 0, carryT = 0, scanT = 0, lost = 0, safeSince = nil, ignore = {},
+    vi = { go = "chay toi nguoi guc", lift = "nhac len (Q)", carry = "mang toi cho an toan",
+           drop = "tha xuong (Q)", revive = "cuu (giu E)" },
+}
+local UPRIGHT = CFrame.Angles(0, 0, math.rad(90))
+
+local function keyLabel(k)
+    if k == Enum.KeyCode.LeftBracket then return "[" end
+    if k == Enum.KeyCode.RightBracket then return "]" end
+    return k.Name
+end
+
+-- ================= GUI =================
+local gui = Instance.new("ScreenGui")
+gui.Name = "EvadeAIAutoPlay"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999999
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+pcall(function()
+    if syn and syn.protect_gui then syn.protect_gui(gui) end
+end)
+
+do
+    local parents = {}
+    if gethui then
+        local ok, r = pcall(gethui)
+        if ok and typeof(r) == "Instance" then parents[#parents + 1] = r end
+    end
+    pcall(function() parents[#parents + 1] = game:GetService("CoreGui") end)
+    pcall(function() parents[#parents + 1] = lp:WaitForChild("PlayerGui", 5) end)
+    for _, p in ipairs(parents) do
+        pcall(function()
+            for _, c in ipairs(p:GetChildren()) do
+                if c.Name == "EvadeAIAutoPlay" then c:Destroy() end
+            end
+        end)
+    end
+    for _, p in ipairs(parents) do
+        local ok = pcall(function() gui.Parent = p end)
+        if ok and gui.Parent == p then break end
+    end
+end
+
+-- ================= GUI (responsive PC + mobile) =================
+-- * Cua so co: thu gon (-), dong (x). Khi dong => hien NUT NOI (bam de mo lai).
+-- * Giu & keo nut noi => hien vong tron do co dau X o day man hinh; tha vao do = xoa/vo hieu hoa script (nhu Messenger).
+-- * Cua so + nut noi luon bi gioi han trong man hinh (khong the keo ra ngoai mep).
+local U = { rows = {} }
+local UI = { open = true, collapsed = false, wx = IS_MOBILE and 64 or 12, wy = IS_MOBILE and 48 or 56 }
+
+do
+    local TweenService = game:GetService("TweenService")
+    local C = {
+        bg = Color3.fromRGB(17, 19, 25), card = Color3.fromRGB(27, 30, 39), card2 = Color3.fromRGB(40, 44, 57),
+        text = Color3.fromRGB(236, 239, 246), sub = Color3.fromRGB(146, 153, 170),
+        accent = Color3.fromRGB(86, 142, 255), on = Color3.fromRGB(48, 190, 112), off = Color3.fromRGB(74, 80, 96),
+        red = Color3.fromRGB(224, 68, 68), stroke = Color3.fromRGB(50, 55, 70), white = Color3.new(1, 1, 1),
+    }
+    UI.C = C
+    local FB, FM, FR = Enum.Font.GothamBold, Enum.Font.GothamMedium, Enum.Font.Gotham
+    local BTN = IS_MOBILE and 38 or 32          -- kich thuoc nut tieu de (to hon cho cam ung)
+    local ROWH = IS_MOBILE and 46 or 40         -- chieu cao hang cong tac
+
+    local function mk(class, props, parent)
+        local o = Instance.new(class)
+        for k, v in pairs(props) do o[k] = v end
+        o.Parent = parent
+        return o
+    end
+    local function corner(o, r) return mk("UICorner", { CornerRadius = UDim.new(0, r) }, o) end
+    local function stroke(o, col, th, tr)
+        return mk("UIStroke", { Color = col, Thickness = th, Transparency = tr or 0 }, o)
+    end
+    local function text(parent, str, size, color, font, xa)
+        return mk("TextLabel", {
+            BackgroundTransparency = 1, Text = str, TextSize = size, TextColor3 = color,
+            Font = font or FR, TextXAlignment = xa or Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        }, parent)
+    end
+    local function bar(parent, w, h, rot, color, z)
+        local f = mk("Frame", {
+            BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(w, h),
+            Rotation = rot or 0, ZIndex = z or 1,
+        }, parent)
+        corner(f, 1)
+        return f
+    end
+
+    -- ---------- cua so ----------
+    local win = mk("Frame", {
+        Name = "Window", BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ClipsDescendants = true,
+        Size = UDim2.fromOffset(320, 400), Position = UDim2.fromOffset(UI.wx, UI.wy),
+    }, gui)
+    corner(win, 12)
+    stroke(win, C.stroke, 1)
+    UI.win = win
+
+    local head = mk("Frame", { Name = "Header", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 46) }, win)
+    UI.head = head
+    local ttl = text(head, "AI Auto Play Evade", 15, C.text, FB)
+    ttl.Position = UDim2.fromOffset(14, 0)
+    ttl.Size = UDim2.new(1, -(BTN * 2 + 80), 1, 0)
+    U.fps = text(head, "60 fps", 11, C.sub, FR, Enum.TextXAlignment.Right)
+    U.fps.Position = UDim2.new(1, -(BTN * 2 + 74), 0, 0)
+    U.fps.Size = UDim2.fromOffset(60, 46)
+
+    local function iconButton(pos)
+        local b = mk("TextButton", {
+            Text = "", AutoButtonColor = true, BackgroundColor3 = C.card2,
+            Size = UDim2.fromOffset(BTN, BTN), Position = pos,
+        }, head)
+        corner(b, 8)
+        return b
+    end
+    UI.collapseBtn = iconButton(UDim2.new(1, -(BTN * 2 + 12), 0.5, -BTN / 2))
+    bar(UI.collapseBtn, 12, 2, 0, C.text)
+    UI.plusBar = bar(UI.collapseBtn, 2, 12, 0, C.text)
+    UI.plusBar.Visible = false
+    UI.closeBtn = iconButton(UDim2.new(1, -(BTN + 8), 0.5, -BTN / 2))
+    bar(UI.closeBtn, 16, 2, 45, C.text)
+    bar(UI.closeBtn, 16, 2, -45, C.text)
+
+    local body = mk("ScrollingFrame", {
+        Name = "Body", BackgroundTransparency = 1, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(0, 46), Size = UDim2.new(1, 0, 1, -46),
+        CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollBarThickness = IS_MOBILE and 5 or 3, ScrollBarImageColor3 = C.stroke,
+        ScrollingDirection = Enum.ScrollingDirection.Y, ElasticBehavior = Enum.ElasticBehavior.Never,
+    }, win)
+    UI.body = body
+    UI.lay = mk("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, body)
+    mk("UIPadding", {
+        PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+        PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 12),
+    }, body)
+
+    local ord = 0
+    local function nextOrd() ord += 1 return ord end
+
+    -- ---------- the AI + trang thai ----------
+    local card = mk("Frame", {
+        BackgroundColor3 = C.card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 150), LayoutOrder = nextOrd(),
+    }, body)
+    corner(card, 10)
+    U.btn = mk("TextButton", {
+        Text = "", AutoButtonColor = true, BackgroundColor3 = C.red, TextColor3 = C.white,
+        Font = FB, TextSize = 15, Size = UDim2.new(1, -20, 0, IS_MOBILE and 48 or 44), Position = UDim2.fromOffset(10, 10),
+    }, card)
+    corner(U.btn, 10)
+    local function infoLine(y, size, color, font)
+        local l = text(card, "", size, color, font)
+        l.Position = UDim2.fromOffset(12, y)
+        l.Size = UDim2.new(1, -24, 0, 16)
+        return l
+    end
+    local y0 = IS_MOBILE and 64 or 60
+    U.status = infoLine(y0, 13, C.text, FM)
+    U.info = infoLine(y0 + 20, 11, C.sub)
+    U.diag = infoLine(y0 + 36, 11, C.sub)
+    U.hb = infoLine(y0 + 52, 11, C.sub)
+    U.perf = infoLine(y0 + 68, 11, C.accent)
+    card.Size = UDim2.new(1, 0, 0, y0 + 90)
+    U.status.Text = "Dang tat"
+
+    -- ---------- tieu de nhom ----------
+    local function section(str)
+        local l = text(body, str, 11, C.sub, FB)
+        l.Size = UDim2.new(1, 0, 0, 18)
+        l.LayoutOrder = nextOrd()
+        return l
+    end
+
+    -- ---------- hang cong tac: nhan + phim tat (chi PC) + cong tac gat ----------
+    local function row(id, labelText, key, sub)
+        local h = sub and 52 or ROWH
+        local f = mk("Frame", {
+            BackgroundColor3 = C.card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, h), LayoutOrder = nextOrd(),
+        }, body)
+        corner(f, 10)
+        local kt = keyLabel(key)
+        local kw = math.max(24, #kt * 8 + 12)
+        local lb = text(f, labelText, 13, C.text, FM)
+        lb.Position = UDim2.fromOffset(12, sub and 6 or 0)
+        if IS_MOBILE then
+            lb.Size = UDim2.new(1, -76, 0, sub and 20 or h)
+        else
+            lb.Size = UDim2.new(1, -(62 + kw + 18), 0, sub and 20 or h)
+        end
+        if sub then
+            local sl = text(f, sub, 10, C.sub)
+            sl.Position = UDim2.fromOffset(12, 27)
+            sl.Size = UDim2.new(1, -24, 0, 16)
+        end
+        if not IS_MOBILE then
+            local cap = text(f, kt, 11, C.sub, FB, Enum.TextXAlignment.Center)
+            cap.BackgroundTransparency = 0
+            cap.BackgroundColor3 = C.card2
+            cap.AnchorPoint = Vector2.new(1, 0.5)
+            cap.Position = UDim2.new(1, -62, 0, sub and 16 or h / 2)
+            cap.Size = UDim2.fromOffset(kw, 20)
+            corner(cap, 5)
+        end
+        local sw = mk("Frame", {
+            BackgroundColor3 = C.off, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
+            Position = UDim2.new(1, -12, 0, sub and 16 or h / 2), Size = UDim2.fromOffset(44, 24),
+        }, f)
+        corner(sw, 12)
+        local knob = mk("Frame", {
+            BackgroundColor3 = C.white, BorderSizePixel = 0, Position = UDim2.fromOffset(3, 3),
+            Size = UDim2.fromOffset(18, 18),
+        }, sw)
+        corner(knob, 9)
+        local btn = mk("TextButton", {
+            Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 3,
+        }, f)
+        local obj = { btn = btn, lbl = lb }
+        obj.set = function(on)
+            local ti = TweenInfo.new(0.12)
+            pcall(function()
+                TweenService:Create(sw, ti, { BackgroundColor3 = on and C.on or C.off }):Play()
+                TweenService:Create(knob, ti, {
+                    Position = on and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3),
+                }):Play()
+            end)
+        end
+        U.rows[id] = obj
+        return obj
+    end
+
+    section("CHE DO CHOI")
+    row("jump", "Auto nhay", KEY_JUMP)
+    row("zone", "Hitbox nextbot", KEY_HITBOX)
+    row("rescue", "AI cuu nguoi", KEY_RESCUE)
+    row("down", "Tam dung khi bi guc", KEY_DOWNED)
+    section("TU DONG")
+    row("join", "Tu dong vao tran", KEY_AUTOJOIN, "Chi tu bam khi AI dang BAT va o menu chinh")
+    row("close", "Tu dong dong bang KQ", KEY_AUTOCLOSE)
+    section("HIEU NANG")
+    row("alFull", "Antilag", KEY_AL_FULL, "Giam do hoa, van ve hinh")
+    row("ultra", "Antilag toan dien", KEY_AL_ULTRA, "Xoa part/mesh/phu kien, giu va cham")
+
+    local footText = IS_MOBILE
+        and "Keo tieu de de di chuyen. Bam - de thu gon, x de dong (se hien nut noi tron). Keo nut noi vao vong do de xoa script."
+        or "U: an/hien menu  |  F: dump thong tin  |  Keo tieu de de di chuyen. Bam - de thu gon, x de dong (se hien nut noi)."
+    local foot = text(body, footText, 10, C.sub)
+    foot.TextWrapped = true
+    foot.TextTruncate = Enum.TextTruncate.None
+    foot.TextYAlignment = Enum.TextYAlignment.Top
+    foot.Size = UDim2.new(1, 0, 0, 40)
+    foot.LayoutOrder = nextOrd()
+
+    -- ---------- nut noi (bubble) + vong tron xoa ----------
+    local BUB = IS_MOBILE and 58 or 54
+    UI.BUB = BUB
+    local bubble = mk("Frame", {
+        Name = "Bubble", BackgroundColor3 = C.bg, Size = UDim2.fromOffset(BUB, BUB), Visible = false,
+        Active = true, ZIndex = 10,
+    }, gui)
+    corner(bubble, BUB / 2)
+    UI.bubbleStroke = stroke(bubble, C.accent, 3)
+    local ring = mk("Frame", {
+        BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 2),
+        Size = UDim2.fromOffset(22, 22), ZIndex = 11,
+    }, bubble)
+    corner(ring, 11)
+    stroke(ring, C.white, 2)
+    local gap = mk("Frame", {
+        BackgroundColor3 = C.bg, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, -9), Size = UDim2.fromOffset(8, 7), ZIndex = 12,
+    }, bubble)
+    bar(bubble, 2, 12, 0, C.white, 13).Position = UDim2.new(0.5, 0, 0.5, -8)
+    UI.bubble = bubble
+
+    local target = mk("Frame", {
+        Name = "CloseTarget", BackgroundColor3 = C.red, Size = UDim2.fromOffset(64, 64),
+        AnchorPoint = Vector2.new(0.5, 0.5), Visible = false, ZIndex = 20,
+    }, gui)
+    corner(target, 32)
+    stroke(target, C.white, 2, 0.4)
+    bar(target, 26, 3, 45, C.white, 21)
+    bar(target, 26, 3, -45, C.white, 21)
+    UI.target = target
+
+    -- ---------- bo cuc + gioi han trong man hinh ----------
+    function UI.screen()
+        local s = gui.AbsoluteSize
+        if s.X < 100 or s.Y < 100 then
+            local cam = workspace.CurrentCamera
+            s = cam and cam.ViewportSize or Vector2.new(1280, 720)
+        end
+        return s
+    end
+    function UI.clamp(x, y, w, h)
+        local s = UI.screen()
+        return math.clamp(x, 0, math.max(0, s.X - w)), math.clamp(y, 0, math.max(0, s.Y - h))
+    end
+    function UI.layout()
+        if not gui.Parent then return end
+        local s = UI.screen()
+        local w = math.clamp(s.X - 16, 250, 330)
+        local full = 46 + UI.lay.AbsoluteContentSize.Y + 14
+        local h = UI.collapsed and 46 or math.max(46, math.min(full, s.Y - 16))
+        UI.win.Size = UDim2.fromOffset(w, h)
+        UI.body.Visible = not UI.collapsed
+        UI.wx, UI.wy = UI.clamp(UI.wx, UI.wy, w, h)
+        UI.win.Position = UDim2.fromOffset(UI.wx, UI.wy)
+        if UI.bx then
+            UI.bx, UI.by = UI.clamp(UI.bx, UI.by, BUB, BUB)
+            UI.bubble.Position = UDim2.fromOffset(UI.bx, UI.by)
+        end
+        UI.target.Position = UDim2.fromOffset(s.X / 2, s.Y - 90)
+    end
+    function UI.setOpen(v)
+        UI.open = v
+        UI.win.Visible = v
+        if not v and not UI.bx then
+            local s = UI.screen()
+            UI.bx, UI.by = s.X - BUB - 8, math.floor(s.Y * 0.35)
+        end
+        UI.bubble.Visible = not v
+        UI.layout()
+    end
+
+    UI.closeBtn.Activated:Connect(function() UI.setOpen(false) end)
+    UI.collapseBtn.Activated:Connect(function()
+        UI.collapsed = not UI.collapsed
+        UI.plusBar.Visible = UI.collapsed
+        UI.layout()
+    end)
+    UI.lay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(UI.layout)
+    gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(UI.layout)
+end
+
+local function setStatus(t) U.status.Text = t end
+local function onoff(v) return v and "BAT" or "TAT" end
+
+local function refreshUI()
+    local C = UI.C
+    local on = STATE.on
+    if IS_MOBILE then
+        U.btn.Text = on and "AI: BAT  -  cham de tat" or "AI: TAT  -  cham de bat"
+    else
+        U.btn.Text = (on and "AI: BAT" or "AI: TAT") .. "   [" .. keyLabel(KEY_BOT) .. "]   bam de " .. (on and "tat" or "bat")
+    end
+    U.btn.BackgroundColor3 = on and C.on or C.red
+    local R = U.rows
+    R.jump.set(JUMP.on)
+    R.zone.set(zoneOn)
+    R.rescue.set(RESC.on)
+    R.down.set(AUTO_DOWNED_ON)
+    R.join.set(AUTO_JOIN_ON)
+    R.close.set(AUTO_CLOSE_ON)
+    R.alFull.set(AL.full)
+    R.ultra.set(AL.ultra)
+    if UI.bubbleStroke then UI.bubbleStroke.Color = on and C.on or C.accent end
+end
+
+pcall(function()
+    StarterGui:SetCore("SendNotification", {
+        Title = "AI Auto Play Evade",
+        Text = IS_MOBILE and "Da tai! Bam nut AI trong menu de bat." or ("Da tai! " .. keyLabel(KEY_BOT) .. ": bat/tat AI | " .. keyLabel(KEY_GUI) .. ": an/hien menu"),
+        Duration = 6,
+    })
+end)
+
+-- ================= PHIM AO =================
+local keys = { W = false, A = false, S = false, D = false }
+local KC = { W = Enum.KeyCode.W, A = Enum.KeyCode.A, S = Enum.KeyCode.S, D = Enum.KeyCode.D }
+local function sendKey(down, code)
+    if not VIM then return end
+    local ok, err = pcall(function() VIM:SendKeyEvent(down, code, false, game) end)
+    if not ok then KEYERR = tostring(err) end
+end
+local function setKey(k, v)
+    if keys[k] ~= v then
+        keys[k] = v
+        sendKey(v, KC[k])
+    end
+end
+local function releaseKeys()
+    for k in pairs(keys) do setKey(k, false) end
+end
+local spaceDown = false
+local function setSpace(v)
+    if v ~= spaceDown then
+        spaceDown = v
+        sendKey(v, Enum.KeyCode.Space)
+    end
+end
+local function forceRelease()
+    for k, code in pairs(KC) do
+        keys[k] = false
+        sendKey(false, code)
+    end
+    spaceDown = false
+    sendKey(false, Enum.KeyCode.Space)
+end
+
+-- ================= HAM PHU =================
+local function getChar()
+    local c = lp.Character
+    if not c then return end
+    local h = c:FindFirstChildOfClass("Humanoid")
+    local r = c:FindFirstChild("HumanoidRootPart")
+    if h and r and h.Health > 0 then
+        return c, h, r
+    end
+end
+
+local function feetY(hum, root)
+    return root.Position.Y - hum.HipHeight - root.Size.Y / 2
+end
+
+local function flatDist(a, b)
+    return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+end
+
+local function flatUnit(v)
+    local f = Vector3.new(v.X, 0, v.Z)
+    if f.Magnitude < 1e-4 then return nil end
+    return f.Unit
+end
+
+-- ================= RAYCAST =================
+local newParams
+do
+    local RP = RaycastParams.new()
+    RP.FilterType = Enum.RaycastFilterType.Exclude
+    pcall(function() RP.RespectCanCollide = true end)
+    local rpChar, rpFolder, rpGP, rpT = nil, nil, nil, 0
+    newParams = function()
+        local now = os.clock()
+        if now - rpT > 0.3 then
+            rpT = now
+            local ch = lp.Character
+            local pf = workspace:FindFirstChild("Players")
+            local gg = workspace:FindFirstChild("Game")
+            local gp = gg and gg:FindFirstChild("Players")
+            if ch ~= rpChar or pf ~= rpFolder or gp ~= rpGP then
+                rpChar, rpFolder, rpGP = ch, pf, gp
+                local list = {}
+                if ch then list[#list + 1] = ch end
+                if pf then list[#list + 1] = pf end
+                if gp then list[#list + 1] = gp end
+                RP.FilterDescendantsInstances = list
+            end
+        end
+        return RP
+    end
+end
+
+-- ================= QUET MOT HUONG: DI THEO MAT SAN THAT (ban goc) =================
+-- Tra ve: reach (di duoc bao xa), hopAt (cach bao xa thi gap bac/vat thap can nhay), floorY cuoi
+local function scanDir(o, feet, d, params)
+    local floorY = feet
+    local reach, hopAt = 0, nil
+    for dist = SCAN_STEP, SCAN_DIST, SCAN_STEP do
+        local px = o.X + d.X * dist
+        local pz = o.Z + d.Z * dist
+        local g = workspace:Raycast(
+            Vector3.new(px, floorY + 6, pz),
+            Vector3.new(0, -(6 + MAX_DROP + 4), 0), params)
+        if not g then break end
+        local gy = g.Position.Y
+        local rise = gy - floorY
+        if rise > HOP_MAX_H + 0.5 or rise < -MAX_DROP then break end
+
+        local ox = o.X + d.X * (dist - SCAN_STEP)
+        local oz = o.Z + d.Z * (dist - SCAN_STEP)
+        local seg = Vector3.new(d.X * SCAN_STEP, 0, d.Z * SCAN_STEP)
+        -- tuong cao hon muc nhay duoc giua 2 mau
+        if workspace:Raycast(Vector3.new(ox, floorY + HOP_MAX_H + 1, oz), seg, params) then break end
+        -- vat can thap: can nhay
+        if not hopAt then
+            if rise > 1.6 or workspace:Raycast(Vector3.new(ox, floorY + 2.5, oz), seg, params) then
+                hopAt = dist
+            end
+        end
+        floorY = gy
+        reach = dist
+    end
+    return reach, hopAt, floorY
+end
+
+-- ================= GHI NHO NOI DA DI QUA =================
+local visitVal, markVisit
+do
+    local VISITS, visitN = {}, 0
+    local function cellKey(p)
+        return math.floor(p.X / CELL) .. ":" .. math.floor(p.Z / CELL) .. ":" .. math.floor(p.Y / 14)
+    end
+    visitVal = function(p)
+        local e = VISITS[cellKey(p)]
+        if not e then return 0 end
+        return e.n * math.exp(-(os.clock() - e.t) / 45)
+    end
+    markVisit = function(p, amount)
+        local k = cellKey(p)
+        local e = VISITS[k]
+        local now = os.clock()
+        if e then
+            e.n = e.n * math.exp(-(now - e.t) / 45) + (amount or 1)
+            e.t = now
+        else
+            VISITS[k] = { n = amount or 1, t = now }
+            visitN += 1
+            if visitN > 4000 then VISITS, visitN = {}, 0 end
+        end
+    end
+end
+
+-- ================= TEN NEXTBOT =================
+local NPC_NAMES, NPC_COUNT, npcT = {}, 0, 0
+local function refreshNpcNames()
+    local set, n = {}, 0
+    local npcs = ReplicatedStorage:FindFirstChild("NPCs")
+    if npcs then
+        for _, c in ipairs(npcs:GetChildren()) do
+            set[c.Name:lower()] = true
+            n += 1
+        end
+    end
+    NPC_NAMES, NPC_COUNT = set, n
+end
+refreshNpcNames()
+
+local function partOf(m)
+    return m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart")
+end
+
+-- ================= HITBOX HINH CAU =================
+local HBFOLDER = Instance.new("Folder")
+HBFOLDER.Name = "EvadeAIHitboxes"
+HBFOLDER.Parent = workspace
+
+local HB = {}
+local HB_COUNT, HB_MATCH, HB_TOUCH = 0, 0, 0
+
+local function destroyHitbox(m)
+    local h = HB[m]
+    if h then
+        pcall(function() h.part:Destroy() end)
+        HB[m] = nil
+    end
+end
+
+local function clearHitboxes()
+    for m in pairs(HB) do destroyHitbox(m) end
+    HB_COUNT, HB_MATCH, HB_TOUCH = 0, 0, 0
+end
+
+local function attachHitbox(m, matched)
+    local root = partOf(m)
+    if not root then return end
+    local okb, bcf, bsize = pcall(function() return m:GetBoundingBox() end)
+    if not okb then bcf, bsize = root.CFrame, root.Size end
+
+    local baseD = math.max(bsize.X, bsize.Z)
+    local baseH = bsize.Y
+    if baseD > 40 or baseD < 0.5 then baseD = math.max(root.Size.X, root.Size.Z) end
+    if baseH > 40 or baseH < 0.5 then baseH = root.Size.Y end
+    local diam = math.max(baseD, baseH) + HB_PAD * 2   -- HINH CAU: duong kinh co dinh
+    local hgt = diam
+    local offY = bcf.Position.Y - root.Position.Y
+    if math.abs(offY) > 10 then offY = 0 end
+
+    local part = Instance.new("Part")
+    part.Name = "EvadeAIHitbox"
+    part.Shape = Enum.PartType.Ball
+    part.Size = Vector3.new(diam, diam, diam)
+    part.Anchored = true
+    part.CanCollide = HB_SOLID
+    part.CanTouch = false
+    part.CanQuery = false
+    part.CastShadow = false
+    part.Material = Enum.Material.Neon
+    part.Color = matched and HB_COLOR_MATCH or HB_COLOR_OTHER
+    part.Transparency = HB_VISIBLE and 0.55 or 1
+    part.CFrame = CFrame.new(root.Position.X, root.Position.Y + offY, root.Position.Z)
+    part.Parent = HBFOLDER
+
+    HB[m] = {
+        part = part, root = root, offY = offY, matched = matched,
+        curColor = part.Color, diam = diam, hgt = hgt, off = false,
+    }
+end
+
+-- ================= NEXTBOT: NHAN DIEN, THEO DOI =================
+local BOTMAP, BOTCOUNT = {}, 0
+local THREATS, NEARBOT = {}, nil
+
+local function botFolders()
+    local list = {}
+    local p = workspace:FindFirstChild("Players")
+    if p then list[#list + 1] = p end
+    local g = workspace:FindFirstChild("Game")
+    local gp = g and g:FindFirstChild("Players")
+    if gp then list[#list + 1] = gp end
+    return list
+end
+
+local function isPlayerModel(m)
+    if Players:GetPlayerFromCharacter(m) then return true end
+    local nm = m.Name
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Name == nm or p.DisplayName == nm then return true end
+    end
+    return false
+end
+
+local function isBotModel(m)
+    if not m:IsA("Model") then return false end
+    if m == lp.Character then return false end
+    if isPlayerModel(m) then return false end
+    if NPC_NAMES[m.Name:lower()] then return true end
+    return m:FindFirstChildOfClass("Humanoid") ~= nil or m:FindFirstChild("HumanoidRootPart") ~= nil
+end
+
+-- ===== nhan biet nguoi choi (minh hoac nguoi khac) dang guc =====
+local function attrDowned(inst)
+    for name, val in pairs(inst:GetAttributes()) do
+        local ln = tostring(name):lower()
+        for _, a in ipairs(DOWNED_ATTRS) do
+            if ln == a and (val == true or (type(val) == "number" and val > 0)) then
+                return tostring(name)
+            end
+        end
+    end
+    return nil
+end
+
+local function revivePrompt(m)
+    for _, d in ipairs(m:GetDescendants()) do
+        if d:IsA("ProximityPrompt") and d.Enabled then
+            local raw = d.ActionText .. " " .. d.ObjectText
+            local low = raw:lower()
+            for _, w in ipairs(PROMPT_TEXTS) do
+                if raw:find(w, 1, true) or low:find(w, 1, true) then return d end
+            end
+        end
+    end
+    return nil
+end
+
+local function downedModel(m, r, h)
+    if h and h.Health <= 0 then return true end   -- dump: nguoi guc co Humanoid.Health = 0 nhung nhan vat van o Workspace.Players
+    if attrDowned(m) or (h and attrDowned(h)) then return true end
+    local pl = Players:GetPlayerFromCharacter(m)
+    if pl and attrDowned(pl) then return true end
+    if revivePrompt(m) then return true end
+    if r and h and h.Health > 0 and math.abs(r.CFrame.UpVector.Y) < 0.5
+        and r.AssemblyLinearVelocity.Magnitude < 3 then
+        return true
+    end
+    return false
+end
+
+local function scanBots()
+    local now = os.clock()
+    if now - npcT > 3 then
+        npcT = now
+        refreshNpcNames()
+    end
+    if not zoneOn then clearHitboxes() end
+
+    local seen = {}
+    for _, f in ipairs(botFolders()) do
+        for _, m in ipairs(f:GetChildren()) do
+            if isBotModel(m) then
+                seen[m] = true
+                local matched = NPC_NAMES[m.Name:lower()] == true
+                local e = BOTMAP[m]
+                if not e then
+                    local part = partOf(m)
+                    if part then
+                        BOTMAP[m] = { part = part, pos = part.Position, vel = Vector3.zero,
+                                      speed = 0, t = now, matched = matched, firstSeen = now }
+                    end
+                else
+                    e.matched = matched
+                    if not e.part.Parent then e.part = partOf(m) or e.part end
+                end
+                e = BOTMAP[m]
+                if zoneOn and e and not HB[m] and now - e.firstSeen >= HB_ATTACH_DELAY then
+                    pcall(attachHitbox, m, matched)
+                end
+                if HB[m] then HB[m].matched = matched end
+            end
+        end
+    end
+
+    local n = 0
+    for m in pairs(BOTMAP) do
+        if not seen[m] or not m.Parent then
+            BOTMAP[m] = nil
+            destroyHitbox(m)
+        else
+            n += 1
+        end
+    end
+    local hn, hm = 0, 0
+    for m, h in pairs(HB) do
+        if not BOTMAP[m] then
+            destroyHitbox(m)
+        else
+            hn += 1
+            if h.matched then hm += 1 end
+        end
+    end
+    BOTCOUNT, HB_COUNT, HB_MATCH = n, hn, hm
+end
+
+task.spawn(function()
+    while RUNNING do
+        pcall(scanBots)
+        task.wait(IS_MOBILE and 0.4 or 0.3)
+    end
+end)
+
+local function updateBots(now, root)
+    local th, nb = {}, nil
+    for _, e in pairs(BOTMAP) do
+        local part = e.part
+        if part and part.Parent then
+            local pos = part.Position
+            local dt = now - e.t
+            if dt >= 0.04 then
+                local v = Vector3.new(pos.X - e.pos.X, 0, pos.Z - e.pos.Z) / dt
+                if v.Magnitude > 160 then v = Vector3.zero end
+                e.vel = e.vel:Lerp(v, 0.4)
+                e.speed = e.vel.Magnitude
+                e.pos = pos
+                e.t = now
+            end
+            if root then
+                local rel = Vector3.new(root.Position.X - pos.X, 0, root.Position.Z - pos.Z)
+                local dist = (pos - root.Position).Magnitude
+                if not nb or dist < nb then nb = dist end
+                local trig = math.min(TRIGGER_BASE + math.max(e.speed, 20) * TRIGGER_K, TRIGGER_MAX)
+                local relU = flatUnit(rel)
+                local approaching = relU ~= nil and e.vel:Dot(relU) > 2
+                if dist < trig and (approaching or e.speed < 3 or dist < 30) then
+                    th[#th + 1] = { pos = pos, vel = e.vel, speed = e.speed, dist = dist }
+                end
+            end
+        end
+    end
+    THREATS = th
+    NEARBOT = nb
+end
+
+-- ================= ANTILAG (boc trong do...end) =================
+-- [L] Antilag thuong (AL.full): giam do hoa, van ve hinh.
+-- [K] Antilag TOAN DIEN (AL.ultra): tat hat/anh sang/billboard/highlight/am thanh, xoa part khong va cham,
+--     dung animation nguoi khac, gioi han FPS. Hai che do loai tru nhau (bat cai nay se tat cai kia).
+local setAL, alPump
+do
+    local ALUNDO = { b = {}, f = {}, u = {} }
+    local ALQ, ALQH, ALQT = {}, 1, 0
+    local alScanId = 0
+    local alRestoring = 0
+    local playersFolder = nil
+    local fpsOld, fpsSet = nil, false
+
+    local AL_EMIT = { ParticleEmitter = true, Smoke = true, Fire = true, Sparkles = true, Trail = true, Beam = true }
+    local AL_POST = {
+        BloomEffect = true, BlurEffect = true, ColorCorrectionEffect = true,
+        DepthOfFieldEffect = true, SunRaysEffect = true,
+    }
+    local AL_LIGHT = { PointLight = true, SpotLight = true, SurfaceLight = true }
+    local AL_GUI3D = { BillboardGui = true, SurfaceGui = true }
+    local AL_CLOTH = { Accessory = true, Shirt = true, Pants = true, ShirtGraphic = true, CharacterMesh = true }
+    local AL_HIDE = { MeshPart = true, UnionOperation = true, NegateOperation = true }
+
+    local function alSet(level, inst, prop, val)
+        local ok, old = pcall(function() return inst[prop] end)
+        if not ok or old == val then return end
+        local ok2 = pcall(function() inst[prop] = val end)
+        if ok2 then
+            local list = ALUNDO[level]
+            list[#list + 1] = { inst, prop, old }
+        end
+    end
+
+    local function alRestore(level)
+        local list = ALUNDO[level]
+        ALUNDO[level] = {}
+        alRestoring += 1
+        task.spawn(function()
+            for i = #list, 1, -1 do
+                local e = list[i]
+                pcall(function() e[1][e[2]] = e[3] end)
+                if i % 500 == 0 then task.wait() end
+            end
+            alRestoring -= 1
+        end)
+    end
+
+    local playersFolder2 = nil
+    local function refreshPF()
+        playersFolder = workspace:FindFirstChild("Players")
+        local gg = workspace:FindFirstChild("Game")
+        playersFolder2 = gg and gg:FindFirstChild("Players") or nil
+    end
+    local function inPlayerArea(inst)
+        if lp.Character and inst:IsDescendantOf(lp.Character) then return true end
+        if playersFolder and inst:IsDescendantOf(playersFolder) then return true end
+        if playersFolder2 and inst:IsDescendantOf(playersFolder2) then return true end
+        return false
+    end
+    local function isBodyPart(inst)
+        local m = inst.Parent
+        return m ~= nil and m:IsA("Model") and m:FindFirstChildOfClass("Humanoid") ~= nil
+    end
+
+    local function alProcess(inst, doB, doF, doU)
+        if inst == HBFOLDER or inst:IsDescendantOf(HBFOLDER) then return end
+        if not inst:IsDescendantOf(game) then return end   -- da bi go (cha bi xoa)
+        local cls = inst.ClassName
+
+        if doB and (AL_EMIT[cls] or AL_POST[cls]) then
+            alSet("b", inst, "Enabled", false)
+            return
+        end
+
+        if doU then
+            local inPA = inPlayerArea(inst)
+            if AL_CLOTH[cls] or cls == "Hat" or cls == "Tool" then
+                -- phu kien / quan ao / tool cua nguoi choi (ca minh): go het, chi con body
+                local m = inst.Parent
+                if m and m:IsA("Model") and (m == lp.Character or isPlayerModel(m)) then
+                    if cls ~= "Tool" or m ~= lp.Character then
+                        alSet("u", inst, "Parent", nil)
+                    end
+                end
+            elseif AL_LIGHT[cls] or AL_GUI3D[cls] or cls == "Highlight" or cls == "Clouds" then
+                alSet("u", inst, "Enabled", false)
+            elseif cls == "Sky" or cls == "Atmosphere" then
+                alSet("u", inst, "Parent", nil)
+            elseif cls == "Explosion" then
+                alSet("u", inst, "Visible", false)
+            elseif cls == "Sound" then
+                if AL_ULTRA_MUTE then alSet("u", inst, "Volume", 0) end
+            elseif cls == "Humanoid" then
+                if inst.Parent ~= lp.Character then
+                    alSet("u", inst, "DisplayDistanceType", Enum.HumanoidDisplayDistanceType.None)
+                    alSet("u", inst, "HealthDisplayType", Enum.HumanoidHealthDisplayType.AlwaysOff)
+                end
+            elseif cls == "Decal" or cls == "Texture" or cls == "SurfaceAppearance" then
+                if not inPA then alSet("u", inst, "Parent", nil) end
+            elseif cls ~= "Terrain" and inst:IsA("BasePart") then
+                if not inPA and not isBodyPart(inst) then
+                    if inst:FindFirstChildWhichIsA("ProximityPrompt", true)
+                        or inst:FindFirstChildWhichIsA("ClickDetector", true) then
+                        alSet("u", inst, "Transparency", 1)           -- giu lai (cau thang/nut tuong tac) nhung an
+                    elseif inst.CanCollide == false then
+                        alSet("u", inst, "Parent", nil)               -- chi la hinh anh: go bo (khoi phuc duoc)
+                    else
+                        alSet("u", inst, "Transparency", 1)           -- co va cham: giu de dung duoc, an hoan toan
+                        alSet("u", inst, "CastShadow", false)
+                    end
+                end
+            end
+            return
+        end
+
+        if not doF then return end
+
+        if AL_LIGHT[cls] then
+            alSet("f", inst, "Enabled", false)
+            return
+        end
+        if cls == "Sky" or cls == "Atmosphere" then
+            alSet("f", inst, "Parent", nil)
+            return
+        end
+        if cls == "Clouds" then
+            alSet("f", inst, "Enabled", false)
+            return
+        end
+        if cls == "Explosion" then
+            alSet("f", inst, "Visible", false)
+            return
+        end
+
+        local inPlayers = playersFolder ~= nil and inst:IsDescendantOf(playersFolder)
+        if AL_CLOTH[cls] then
+            if inPlayers then
+                local model = inst:FindFirstAncestorOfClass("Model")
+                if model and model ~= lp.Character and isPlayerModel(model) then
+                    alSet("f", inst, "Parent", nil)
+                end
+            end
+        elseif cls == "Decal" or cls == "Texture" then
+            if not inPlayers then alSet("f", inst, "Transparency", 1) end
+        elseif cls == "SurfaceAppearance" then
+            if not inPlayers then alSet("f", inst, "Parent", nil) end
+        elseif cls ~= "Terrain" and inst:IsA("BasePart") then
+            if not inPlayers then
+                if AL_HIDE[cls] then
+                    alSet("f", inst, "Transparency", 1)
+                    alSet("f", inst, "CastShadow", false)
+                else
+                    alSet("f", inst, "Material", Enum.Material.Plastic)
+                    alSet("f", inst, "Reflectance", 0)
+                    alSet("f", inst, "CastShadow", false)
+                end
+            end
+        end
+    end
+
+    local function alApplyGlobals()
+        local okR, R = pcall(function() return settings().Rendering end)
+        local T = workspace.Terrain
+        if AL.full or AL.ultra then
+            alSet("b", Lighting, "GlobalShadows", false)
+            if okR then alSet("b", R, "QualityLevel", Enum.QualityLevel.Level01) end
+            alSet("b", T, "Decoration", false)
+        end
+        if AL.full then
+            alSet("f", Lighting, "EnvironmentDiffuseScale", 0)
+            alSet("f", Lighting, "EnvironmentSpecularScale", 0)
+            alSet("f", Lighting, "ShadowSoftness", 0)
+            if AL_FULLBRIGHT then
+                alSet("f", Lighting, "Ambient", Color3.fromRGB(170, 170, 170))
+                alSet("f", Lighting, "OutdoorAmbient", Color3.fromRGB(170, 170, 170))
+                alSet("f", Lighting, "Brightness", 2)
+            end
+            alSet("f", T, "WaterWaveSize", 0)
+            alSet("f", T, "WaterWaveSpeed", 0)
+            alSet("f", T, "WaterReflectance", 0)
+            if okR then alSet("f", R, "MeshPartDetailLevel", Enum.MeshPartDetailLevel.Level04) end
+        end
+        if AL.ultra then
+            alSet("u", Lighting, "EnvironmentDiffuseScale", 0)
+            alSet("u", Lighting, "EnvironmentSpecularScale", 0)
+            alSet("u", Lighting, "ShadowSoftness", 0)
+            alSet("u", Lighting, "FogEnd", 100000)
+            alSet("u", T, "WaterWaveSize", 0)
+            alSet("u", T, "WaterTransparency", 1)
+            alSet("u", T, "WaterWaveSpeed", 0)
+            alSet("u", T, "WaterReflectance", 0)
+            if okR then alSet("u", R, "MeshPartDetailLevel", Enum.MeshPartDetailLevel.Level04) end
+        end
+    end
+
+    local function alScan()
+        alScanId += 1
+        local my = alScanId
+        -- cho viec khoi phuc (cua che do kia) xong roi moi ap dung, tranh ghi de nhau
+        while alRestoring > 0 do
+            task.wait()
+            if my ~= alScanId or not RUNNING then return end
+        end
+        if not RUNNING or not (AL.full or AL.ultra) then return end
+        refreshPF()
+        alApplyGlobals()
+        local doF, doU = AL.full, AL.ultra
+        local n = 0
+        for _, root in ipairs({ workspace, Lighting, SoundService }) do
+            local ok, list = pcall(function() return root:GetDescendants() end)
+            if ok then
+                for _, inst in ipairs(list) do
+                    if my ~= alScanId or not RUNNING or not (AL.full or AL.ultra) then return end
+                    pcall(alProcess, inst, true, doF, doU)
+                    n += 1
+                    if n % (IS_MOBILE and 250 or 400) == 0 then task.wait() end
+                end
+            end
+        end
+    end
+
+    local alConnW, alConnL, alConnS = nil, nil, nil
+    local function alQueue(inst)
+        ALQT += 1
+        ALQ[ALQT] = inst
+    end
+    local function alConnect()
+        if alConnW then return end
+        alConnW = workspace.DescendantAdded:Connect(alQueue)
+        alConnL = Lighting.DescendantAdded:Connect(alQueue)
+        alConnS = SoundService.DescendantAdded:Connect(alQueue)
+    end
+    local function alDisconnect()
+        if alConnW then alConnW:Disconnect() alConnW = nil end
+        if alConnL then alConnL:Disconnect() alConnL = nil end
+        if alConnS then alConnS:Disconnect() alConnS = nil end
+        ALQ, ALQH, ALQT = {}, 1, 0
+    end
+
+    alPump = function()
+        if ALQH > ALQT then return end
+        if not (AL.full or AL.ultra) then
+            ALQ, ALQH, ALQT = {}, 1, 0
+            return
+        end
+        local doF, doU = AL.full, AL.ultra
+        refreshPF()
+        local t0 = os.clock()
+        while ALQH <= ALQT and os.clock() - t0 < 0.0015 do
+            local inst = ALQ[ALQH]
+            ALQ[ALQH] = nil
+            ALQH += 1
+            if inst and inst.Parent then pcall(alProcess, inst, true, doF, doU) end
+        end
+        if ALQH > ALQT then ALQ, ALQH, ALQT = {}, 1, 0 end
+    end
+
+    -- tat/bat render 3D + gioi han FPS (chi cho che do toan dien)
+    local function ultraRender(on)
+        if on then
+            if AL_ULTRA_RENDER_OFF then
+                pcall(function() RunService:Set3dRenderingEnabled(false) end)
+            end
+            if AL_ULTRA_FPSCAP > 0 and setfpscap then
+                if not fpsSet then
+                    fpsOld = nil
+                    if getfpscap then pcall(function() fpsOld = getfpscap() end) end
+                end
+                fpsSet = true
+                pcall(setfpscap, AL_ULTRA_FPSCAP)
+            end
+        else
+            pcall(function() RunService:Set3dRenderingEnabled(true) end)
+            if fpsSet and setfpscap then
+                pcall(setfpscap, (type(fpsOld) == "number" and fpsOld > 0) and fpsOld or 0)
+            end
+            fpsSet = false
+        end
+    end
+
+    setAL = function(kind, v)
+        if AL[kind] == v then return end
+        local other = (kind == "full") and "ultra" or "full"
+        if v and AL[other] then setAL(other, false) end
+        AL[kind] = v
+        if kind == "ultra" then ultraRender(v) end
+        refreshUI()
+        if v then
+            alConnect()
+            task.spawn(alScan)
+        else
+            alScanId += 1
+            alRestore(kind == "ultra" and "u" or "f")
+            alRestore("b")
+            if not AL.full and not AL.ultra then alDisconnect() end
+        end
+    end
+
+    -- dung animation cua nguoi choi khac + nextbot (visual-only, khong dong vao nhan vat cua ban)
+    task.spawn(function()
+        while RUNNING do
+            task.wait(1)
+            if AL.ultra and AL_ULTRA_STOP_ANIMS then
+                pcall(function()
+                    for _, f in ipairs(botFolders()) do
+                        for _, m in ipairs(f:GetChildren()) do
+                            if m:IsA("Model") and m ~= lp.Character then
+                                local an = m:FindFirstChildWhichIsA("Animator", true)
+                                if an then
+                                    for _, tr in ipairs(an:GetPlayingAnimationTracks()) do
+                                        pcall(function() tr:Stop(0) end)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end)
+            end
+        end
+    end)
+
+    -- ham huy dung khi tu huy: BAT LAI render 3D + FPS cap
+    AL_CLEANUP = function()
+        alScanId += 1
+        pcall(alDisconnect)
+        alRestore("f")
+        alRestore("u")
+        alRestore("b")
+        pcall(ultraRender, false)
+    end
+end
+
+-- ================= GIAO DIEN GAME: BANG KET QUA + UI GUC =================
+local guiScan, pressButton, shownGui
+do
+    local function containsAny(t, list)
+        for _, m in ipairs(list) do
+            if t:find(m, 1, true) then return true end
+        end
+        return false
+    end
+
+    local function trim(s)
+        local a = s:gsub("^%s+", "")
+        a = a:gsub("%s+$", "")
+        return a
+    end
+
+    local DOWNED_LOW = {}
+    for _, t in ipairs(DOWNED_TEXTS) do DOWNED_LOW[#DOWNED_LOW + 1] = t:lower() end
+    DOWNED_LOW[#DOWNED_LOW + 1] = "waiting for revive"
+    local JOIN_LOW = {}
+    for _, t in ipairs(JOIN_TEXTS) do JOIN_LOW[#JOIN_LOW + 1] = t:lower() end
+    local closeSet = {}
+    for _, t in ipairs(RESULT_CLOSE_TEXTS) do closeSet[t] = true end
+
+    local function shown(o)
+        local p = o
+        while p and p ~= game do
+            if p:IsA("GuiObject") then
+                if not p.Visible then return false end
+            elseif p:IsA("LayerCollector") then
+                if not p.Enabled then return false end
+            end
+            p = p.Parent
+        end
+        local ap, as = o.AbsolutePosition, o.AbsoluteSize
+        if as.X < 2 or as.Y < 2 then return false end
+        local cam = workspace.CurrentCamera
+        local vs = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+        if ap.X > vs.X or ap.Y > vs.Y or ap.X + as.X < 0 or ap.Y + as.Y < 0 then return false end
+        if (o:IsA("TextLabel") or o:IsA("TextButton")) and o.TextTransparency > 0.9 then return false end
+        return true
+    end
+
+    shownGui = shown
+    guiScan = function()
+        local pg = lp:FindFirstChildOfClass("PlayerGui")
+        if not pg then return end
+        local markerScreens, closeCands, joinCands = {}, {}, {}
+        local downedUI = false
+        local n = 0
+        for _, o in ipairs(pg:GetDescendants()) do
+            n += 1
+            if n % (IS_MOBILE and 300 or 500) == 0 then
+                task.wait()
+                if not RUNNING then return end
+            end
+            if o:IsA("TextLabel") or o:IsA("TextButton") then
+                local t = o.Text
+                if t ~= "" and #t < 80 then
+                    if containsAny(t:lower(), JOIN_LOW) then
+                        if not o:IsDescendantOf(gui) and shown(o) then joinCands[#joinCands + 1] = o end
+                    elseif containsAny(t, RESULT_MARKERS) then
+                        if shown(o) then
+                            local sg = o:FindFirstAncestorWhichIsA("LayerCollector")
+                            if sg then markerScreens[sg] = true end
+                        end
+                    elseif closeSet[trim(t)] then
+                        if shown(o) then closeCands[#closeCands + 1] = o end
+                    elseif containsAny(t:lower(), DOWNED_LOW) then
+                        if shown(o) then downedUI = true end
+                    end
+                end
+            end
+        end
+        local found
+        for _, o in ipairs(closeCands) do
+            local sg = o:FindFirstAncestorWhichIsA("LayerCollector")
+            if sg and markerScreens[sg] then
+                local b = o
+                while b and b ~= pg and not (b:IsA("TextButton") or b:IsA("ImageButton")) do
+                    b = b.Parent
+                end
+                if b and b ~= pg then
+                    found = b
+                    break
+                end
+            end
+        end
+        GF.resOpen = found ~= nil
+        GF.closeBtn = found
+        GF.downedUI = downedUI
+        local jfound
+        local jo = joinCands[1]
+        if jo then
+            local jb = jo
+            while jb and jb ~= pg and not (jb:IsA("TextButton") or jb:IsA("ImageButton")) do
+                jb = jb.Parent
+            end
+            jfound = (jb and jb ~= pg) and jb or jo     -- khong co nut cha thi bam thang vao chu
+        end
+        GF.joinOpen = jfound ~= nil
+        GF.joinBtn = jfound
+    end
+
+    pressButton = function(b, method)
+        if not b or not b.Parent then return end
+        if method == 1 then
+            if firesignal then
+                pcall(function() firesignal(b.MouseButton1Click) end)
+                pcall(function() firesignal(b.Activated) end)
+            end
+        elseif method == 2 then
+            if getconnections then
+                for _, sig in ipairs({ b.MouseButton1Click, b.Activated, b.MouseButton1Up }) do
+                    local ok, conns = pcall(getconnections, sig)
+                    if ok and conns then
+                        for _, c in ipairs(conns) do
+                            pcall(function() c:Fire() end)
+                        end
+                    end
+                end
+            end
+        elseif method == 3 then
+            if VIM then
+                local pos = b.AbsolutePosition + b.AbsoluteSize / 2
+                local sg = b:FindFirstAncestorWhichIsA("ScreenGui")
+                if not (sg and sg.IgnoreGuiInset) then
+                    pos = pos + GuiService:GetGuiInset()
+                end
+                -- dien thoai: gui them su kien cham (touch) truoc, roi click chuot nhu PC
+                if IS_MOBILE then
+                    pcall(function() VIM:SendTouchEvent(1, 0, pos.X, pos.Y) end)
+                    task.wait(0.06)
+                    pcall(function() VIM:SendTouchEvent(1, 2, pos.X, pos.Y) end)
+                    task.wait(0.04)
+                end
+                pcall(function() VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0) end)
+                task.wait(0.06)
+                pcall(function() VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0) end)
+            end
+        else
+            if VIM then
+                pcall(function() GuiService.SelectedObject = b end)
+                task.wait(0.1)
+                pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.Return, false, game) end)
+                task.wait(0.05)
+                pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.Return, false, game) end)
+            end
+        end
+    end
+end
+
+-- ================= HITBOX: BAM THEO VI TRI + KIEM TRA CHAM + DAY RA XA =================
+local function updateHitboxes(dt, myRoot)
+    local active = zoneOn and not (AUTO_DOWNED_ON and DOWNED)
+    local mine = active and myRoot ~= nil
+    local my = mine and myRoot.Position or nil
+    local touching, sumAway, escape = 0, Vector3.zero, 0
+
+    for m, h in pairs(HB) do
+        local root, part = h.root, h.part
+        local isTouch = false
+        if root.Parent and part.Parent then
+            local rp = root.Position
+            local e = BOTMAP[m]
+            local bs = e and e.speed or 0
+
+            local center = Vector3.new(rp.X, rp.Y + h.offY, rp.Z)
+            part.CFrame = CFrame.new(center)
+
+            if active then
+                if h.off then
+                    h.off = false
+                    part.CanCollide = HB_SOLID
+                    part.Transparency = HB_VISIBLE and 0.55 or 1
+                    h.curColor = nil
+                end
+                if mine then
+                    local dx, dy, dz = my.X - center.X, my.Y - center.Y, my.Z - center.Z
+                    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)   -- khoang cach 3D toi tam cau
+                    local reachR = h.diam / 2 + CHAR_R + HB_DETECT_MARGIN
+                    if dist < reachR then
+                        isTouch = true
+                        touching += 1
+                        local away = flatUnit(Vector3.new(dx, 0, dz))
+                            or flatUnit(-myRoot.CFrame.LookVector) or Vector3.new(0, 0, 1)
+                        sumAway += away * math.clamp(1 - dist / reachR, 0.25, 1)
+                        escape = math.max(escape, ZONE_MIN_ESCAPE, bs * 1.25 + 12)
+                    end
+                end
+            elseif not h.off then
+                h.off = true
+                part.CanCollide = false
+                part.Transparency = 1
+            end
+        end
+
+        if active and not h.off then
+            local want = isTouch and HB_COLOR_TOUCH or (h.matched and HB_COLOR_MATCH or HB_COLOR_OTHER)
+            if h.curColor ~= want then
+                h.curColor = want
+                part.Color = want
+                part.Transparency = HB_VISIBLE and (isTouch and 0.3 or 0.55) or 1
+            end
+        end
+    end
+    HB_TOUCH = touching
+
+    if touching > 0 then
+        local away = flatUnit(sumAway)
+        if away then
+            PUSH_T = os.clock()
+            local hit = workspace:Raycast(myRoot.Position, away * 7, newParams())
+            if hit then
+                local n = Vector3.new(hit.Normal.X, 0, hit.Normal.Z)
+                away = flatUnit(away - n * away:Dot(n)) or away
+            end
+            local v = myRoot.AssemblyLinearVelocity
+            local flat = Vector3.new(v.X, 0, v.Z)
+            local along = flat:Dot(away)
+            if along < escape then
+                flat = flat + away * ((escape - along) * math.clamp(dt * ZONE_RESPONSE, 0, 1))
+            end
+            if flat.Magnitude > ZONE_MAX_SPEED then
+                flat = flat.Unit * ZONE_MAX_SPEED
+            end
+            myRoot.AssemblyLinearVelocity = Vector3.new(flat.X, v.Y, flat.Z)
+        end
+    end
+end
+
+-- ================= TIM DUONG (PathfindingService) =================
+-- Dung khi co muc tieu xa (nguoi guc, cau thang): lay cac diem trung gian de AI di theo duong that thay vi do mu.
+local NAV = { target = nil, wps = {}, i = 1, busy = false, t = 0, tp = nil }
+task.spawn(function()
+    while RUNNING do
+        task.wait(0.4)
+        local tgt = NAV.target
+        if tgt and not NAV.busy and os.clock() - NAV.t > 1.5 then
+            local _, _, r0 = getChar()
+            if r0 then
+                NAV.busy = true
+                NAV.t = os.clock()
+                local ok = pcall(function()
+                    local path = PathfindingService:CreatePath({
+                        AgentRadius = 2.2, AgentHeight = 5, AgentCanJump = true, WaypointSpacing = 10,
+                    })
+                    path:ComputeAsync(r0.Position, tgt)
+                    if path.Status == Enum.PathStatus.Success then
+                        NAV.wps = path:GetWaypoints()
+                        NAV.i = 1
+                    else
+                        NAV.wps = {}
+                    end
+                end)
+                if not ok then NAV.wps = {} end
+                NAV.busy = false
+            end
+        elseif not tgt then
+            NAV.wps = {}
+        end
+    end
+end)
+
+local function navGoal(myPos, target)
+    if not NAV.tp or (target - NAV.tp).Magnitude > 15 then
+        NAV.wps, NAV.i = {}, 1
+    end
+    NAV.tp = target
+    NAV.target = target
+    local w = NAV.wps
+    while NAV.i <= #w and flatDist(myPos, w[NAV.i].Position) < 6 do
+        NAV.i += 1
+    end
+    if w[NAV.i] then return w[NAV.i].Position end
+    return target
+end
+
+-- ================= CHON HUONG CHAY (cham diem 16 huong nhu ban goc) =================
+-- Cham diem: thoang (quet theo mat san) + giu huong dang chay + it di qua
+-- + (neu co nextbot) xa vi tri du doan cua bot + (neu co muc tieu cuu nguoi/cau thang) huong ve muc tieu.
+-- Huong vua bi ket thi bi cam mot luc.
+local banDir, banUntil, banCos = nil, 0, 0.7
+
+local function chooseHeading(root, feet, curFlat)
+    local params = newParams()
+    local o = root.Position
+    local now = os.clock()
+    local v = root.AssemblyLinearVelocity
+    local head = curHead
+    if not head then
+        if Vector3.new(v.X, 0, v.Z).Magnitude > 6 then head = flatUnit(v) end
+        head = head or curFlat
+    end
+    local threatened = #THREATS > 0
+    local gpos = RESC.goal or LAD.goal or ((not threatened) and WANDER.goal or nil)
+    if gpos then
+        gpos = navGoal(o, gpos)
+    else
+        NAV.target = nil
+    end
+    local goalDir = gpos and flatUnit(gpos - o) or nil
+    local momW = (threatened or goalDir) and 3 or 14
+    local novW = (threatened or goalDir) and 3 or 11
+    local myV = math.max(SPEED, PLAN_SPEED)
+    local stepDeg = 360 / SCAN_ANGLES
+
+    local best, bestS, bestHop, bestReach
+    for i = 0, SCAN_ANGLES - 1 do
+        local a = math.rad(i * stepDeg)
+        local d = Vector3.new(math.cos(a), 0, math.sin(a))
+        local reach, hopAt, endY = scanDir(o, feet, d, params)
+        local s
+        if reach < 6 then
+            s = -200 + reach
+        else
+            s = math.min(reach, SCAN_DIST) * 0.55
+            s += head:Dot(d) * momW
+            if goalDir then s += goalDir:Dot(d) * (RESC.goal and 70 or 35) end
+            local e1 = Vector3.new(o.X + d.X * reach, endY, o.Z + d.Z * reach)
+            local m1 = Vector3.new(o.X + d.X * reach * 0.5, endY, o.Z + d.Z * reach * 0.5)
+            s -= (visitVal(e1) * 0.6 + visitVal(m1) * 0.4) * novW
+            if threatened then
+                local me = o + d * math.min(reach - 2, myV * PREDICT_T)
+                local sep = math.huge
+                for _, th in ipairs(THREATS) do
+                    local bp = th.pos + th.vel * PREDICT_T
+                    sep = math.min(sep, flatDist(me, bp), flatDist(me, th.pos))
+                end
+                s += math.min(sep, 80) * (RESC.goal and 0.4 or 0.9)
+            end
+            if banDir and now < banUntil and banDir:Dot(d) > banCos then
+                s -= 150
+            end
+            s += math.random() * 2
+        end
+        if not bestS or s > bestS then
+            best, bestS, bestHop, bestReach = d, s, hopAt, reach
+        end
+    end
+    return best, bestHop, bestReach
+end
+
+-- ================= TRANG THAI LAI + KHOI PHUC =================
+local lastSetLook, badFrames = nil, 0
+local prevFlat, lastDx = nil, 0
+local ppr = 400
+local lastDecide, lastWRefresh = 0, 0
+local lastRecover = 0
+
+local function recover()
+    camMode = "cam"
+    badFrames = 0
+    lastSetLook, prevFlat, lastDx = nil, nil, 0
+    STUCK, curHead, curHop, banDir = 0, nil, nil, nil
+    lastDecide, lastWRefresh = 0, 0
+    lastRecover = os.clock()
+    forceRelease()
+    pcall(function() GuiService.SelectedObject = nil end)
+end
+
+-- ================= HEARTBEAT DUY NHAT =================
+local lastPress = 0
+track(RunService.Heartbeat:Connect(function(dt)
+    if env.EvadeAutoPlayGen ~= MYGEN then
+        if killSelf then killSelf() end
+        return
+    end
+
+    local t0 = os.clock()
+    dt = math.clamp(dt, 0.001, 0.1)
+    fps = fps * 0.92 + (1 / dt) * 0.08
+
+    local _, hum, root = getChar()
+    local ground = false
+    if root and hum then
+        local v = root.AssemblyLinearVelocity
+        SPEED = Vector3.new(v.X, 0, v.Z).Magnitude
+        ground = hum.FloorMaterial ~= Enum.Material.Air
+    else
+        SPEED = 0
+    end
+
+    updateBots(t0, root)
+    updateHitboxes(dt, root)
+
+    -- auto nhay: chi spam khi du toc do; vuot vat can thi nhay bat ke toc do
+    if JUMP.on and STATE.on and not PAUSED then
+        if SPEED >= jumpSpeed then
+            JUMP.active = true
+        elseif SPEED < jumpSpeed * 0.75 then
+            JUMP.active = false
+        end
+    else
+        JUMP.active = false
+    end
+    local hopping = STATE.on and not PAUSED and (t0 - HOPT < 0.15)
+    if (JUMP.active or hopping) and not LAD.climb and not LAD.hold then
+        if spaceDown then
+            setSpace(false)   -- nha space truoc, frame sau moi nhan lai
+        elseif hum and ground and t0 - lastPress > 0.06 then
+            setSpace(true)
+            hum.Jump = true
+            lastPress = t0
+        end
+    elseif spaceDown then
+        setSpace(false)
+    end
+
+    alPump()
+
+    PROF.hb = PROF.hb * 0.9 + (os.clock() - t0) * 1000 * 0.1
+end))
+
+-- ================= GHI NHO + PHAT HIEN KET =================
+task.spawn(function()
+    local lastP, lastT = nil, os.clock()
+    local stuckCount, lastStuckT = 0, 0
+    while RUNNING do
+        task.wait(0.4)
+        local _, hum, root = getChar()
+        if STATE.on and not PAUSED and root and not RESC.hold and LAD.state == "idle" then
+            local now = os.clock()
+            markVisit(root.Position, 1)
+            if not lastP then
+                lastP, lastT = root.Position, now
+            elseif now - lastT >= 1.2 then
+                local moved = (root.Position - lastP).Magnitude
+                if moved < 2.5 then
+                    stuckCount = (now - lastStuckT < 8) and (stuckCount + 1) or 1
+                    lastStuckT = now
+                    STUCK = stuckCount
+                    banDir = curHead
+                    banCos = (stuckCount >= 2) and 0.0 or 0.7 -- ket lan 2: cam ca nua vong
+                    banUntil = now + 3 + stuckCount
+                    markVisit(root.Position, 6)
+                elseif now - lastStuckT > 4 then
+                    stuckCount, STUCK = 0, 0
+                end
+                lastP, lastT = root.Position, now
+            end
+        else
+            lastP = nil
+            stuckCount = 0
+        end
+    end
+end)
+
+-- ================= QUET GIAO DIEN GAME =================
+task.spawn(function()
+    local closeTry, lastCloseAt = 0, 0
+    local joinTry, lastJoinAt, joinPress = 0, 0, 0
+    while RUNNING do
+        task.wait(GUI_SCAN_EVERY)
+        local need = STATE.on or (zoneOn and AUTO_DOWNED_ON)
+        if need then
+            pcall(guiScan)
+        else
+            GF.resOpen, GF.closeBtn, GF.downedUI = false, nil, false
+            GF.joinOpen, GF.joinBtn, GF.joinStale = false, nil, false
+        end
+
+        if GF.resOpen and AUTO_CLOSE_ON and STATE.on then
+            local now = os.clock()
+            if now - lastCloseAt > 0.9 then
+                lastCloseAt = now
+                closeTry = (closeTry % 4) + 1
+                pcall(pressButton, GF.closeBtn, closeTry)
+            end
+        elseif not GF.resOpen then
+            closeTry = 0
+        end
+
+        -- tu dong bam JOIN GAME o menu: CHI khi AI dang BAT
+        if GF.joinOpen and AUTO_JOIN_ON and STATE.on and not GF.joinStale then
+            local now = os.clock()
+            if now - lastJoinAt > 1.5 then
+                lastJoinAt = now
+                joinTry = (joinTry % 4) + 1
+                joinPress += 1
+                pcall(pressButton, GF.joinBtn, joinTry)
+                if joinPress >= 8 then GF.joinStale = true end   -- bam nhieu lan ma van con: coi nhu menu da het hieu luc
+            end
+        elseif not GF.joinOpen then
+            joinTry, joinPress = 0, 0
+            GF.joinStale = false
+        end
+    end
+end)
+
+-- ================= AI CUU NGUOI =================
+-- idle -> go (chay toi nguoi guc) -> lift (nhan Q) -> carry (mang toi cho khong con nextbot)
+-- -> drop (nhan Q tha xuong) -> revive (giu E) -> idle
+local function tapKey(code, hold)
+    task.spawn(function()
+        sendKey(true, code)
+        task.wait(hold)
+        sendKey(false, code)
+    end)
+end
+
+-- du phong cho dien thoai: kich hoat ProximityPrompt truc tiep (khong can phim E)
+local function firePromptNear(prompt)
+    if prompt and fireproximityprompt then
+        pcall(fireproximityprompt, prompt)
+        return true
+    end
+    return false
+end
+
+local function rescueReset(ignoreVictim, ignoreSecs)
+    if RESC.victim and ignoreVictim then
+        RESC.ignore[RESC.victim] = os.clock() + (ignoreSecs or 20)
+    end
+    pcall(sendKey, false, KEY_REVIVE)
+    RESC.state, RESC.victim, RESC.goal, RESC.hold = "idle", nil, nil, false
+    RESC.tries, RESC.lost, RESC.safeSince = 0, 0, nil
+end
+
+do
+    local function botNear(pos, r)
+        for _, e in pairs(BOTMAP) do
+            local pt = e.part
+            if pt and pt.Parent and flatDist(pt.Position, pos) < r then return true end
+        end
+        return false
+    end
+
+    -- Bang tuong tac cua game (Game.HUD.Overlay.Interact) hien "Revive"/"Carry" khi dung gan nguoi guc
+    local function interactHas(word)
+        local ok, res = pcall(function()
+            local pg = lp:FindFirstChildOfClass("PlayerGui")
+            local g = pg and pg:FindFirstChild("Game")
+            local hud = g and g:FindFirstChild("HUD")
+            local ov = hud and hud:FindFirstChild("Overlay")
+            local it = ov and ov:FindFirstChild("Interact")
+            if not it then return false end
+            for _, d in ipairs(it:GetDescendants()) do
+                if d:IsA("TextLabel") and d.Name == "Desc" and d.Text:lower() == word and shownGui(d) then
+                    return true
+                end
+            end
+            return false
+        end)
+        return ok and res
+    end
+
+    -- Tinh toan an toan: thoi gian minh toi nguoi guc vs thoi gian tung nextbot toi do
+    local function safeToReach(pos, d)
+        local tMe = d / math.max(SPEED, PLAN_SPEED)
+        for _, e in pairs(BOTMAP) do
+            local pt = e.part
+            if pt and pt.Parent then
+                local db = flatDist(pt.Position, pos)
+                if db < RESCUE_BOT_NEAR then return false end
+                if db < 160 and db / math.max(e.speed, 20) < tMe * 0.7 then return false end
+            end
+        end
+        return true
+    end
+
+    local function findVictim(myPos)
+        local now = os.clock()
+        local best, bestD
+        for _, f in ipairs(botFolders()) do
+            for _, m in ipairs(f:GetChildren()) do
+                if m:IsA("Model") and m ~= lp.Character and not BOTMAP[m] and isPlayerModel(m) then
+                    local ig = RESC.ignore[m]
+                    if not ig or ig < now then
+                        local r = m:FindFirstChild("HumanoidRootPart")
+                        local h = m:FindFirstChildOfClass("Humanoid")
+                        if r and h and r.AssemblyLinearVelocity.Magnitude < 12 then   -- dang bi nguoi khac vac thi bo qua
+                            local d = flatDist(myPos, r.Position)
+                            if d < RESCUE_MAX_DIST and (not bestD or d < bestD)
+                                and downedModel(m, r, h) and safeToReach(r.Position, d) then
+                                best, bestD = m, d
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return best
+    end
+
+    task.spawn(function()
+        while RUNNING do
+            task.wait(0.15)
+            pcall(function()
+                local _, hum, root = getChar()
+                if not (RESC.on and STATE.on and not PAUSED and hum and root) then
+                    if RESC.state ~= "idle" then rescueReset(false) end
+                    return
+                end
+                local now = os.clock()
+                local my = root.Position
+                local st = RESC.state
+                local v = RESC.victim
+                local vr = v and v.Parent and v:FindFirstChild("HumanoidRootPart")
+
+                if st == "idle" then
+                    if now - RESC.scanT > 0.5 and LAD.state == "idle" then
+                        RESC.scanT = now
+                        local m = findVictim(my)
+                        if m then
+                            RESC.victim, RESC.state, RESC.t0, RESC.tries = m, "go", now, 0
+                        end
+                    end
+                elseif not vr then
+                    rescueReset(false)
+                elseif now - RESC.t0 > RESCUE_TIMEOUT then
+                    rescueReset(true, 40)
+                elseif st == "go" then
+                    local d = flatDist(my, vr.Position)
+                    if vr.AssemblyLinearVelocity.Magnitude > 12 and now - RESC.t0 > 1.5 then
+                        rescueReset(true, 6)       -- co nguoi khac dang vac di
+                    elseif botNear(vr.Position, RESCUE_BOT_NEAR) then
+                        rescueReset(true, 8)
+                    elseif (d <= RESCUE_REACH or (d <= 18 and interactHas("carry"))) and math.abs(my.Y - vr.Position.Y) < 8 then
+                        RESC.goal = nil
+                        RESC.hold = true
+                        tapKey(KEY_CARRY, RESCUE_Q_HOLD)
+                        RESC.state, RESC.t1 = "lift", now
+                    else
+                        RESC.goal = vr.Position
+                    end
+                elseif st == "lift" then
+                    if now - RESC.t1 >= 0.8 then
+                        RESC.hold = false
+                        RESC.state, RESC.carryT, RESC.safeSince, RESC.lost = "carry", now, nil, 0
+                    end
+                elseif st == "carry" then
+                    if flatDist(my, vr.Position) > 20 then
+                        RESC.lost += 0.15
+                    else
+                        RESC.lost = 0
+                    end
+                    if RESC.lost > 1.5 then
+                        RESC.tries += 1
+                        RESC.lost = 0
+                        if RESC.tries >= 3 then rescueReset(true, 40) else RESC.state = "go" end
+                    else
+                        local nb = NEARBOT
+                        if ((not nb) or nb > RESCUE_SAFE_DIST) and #THREATS == 0 then
+                            RESC.safeSince = RESC.safeSince or now
+                        else
+                            RESC.safeSince = nil
+                        end
+                        if (RESC.safeSince and now - RESC.safeSince >= RESCUE_SAFE_TIME and now - RESC.carryT >= 3)
+                            or now - RESC.carryT > 40 then
+                            RESC.hold = true
+                            tapKey(KEY_CARRY, RESCUE_Q_HOLD)
+                            RESC.state, RESC.t1 = "drop", now
+                        end
+                    end
+                elseif st == "drop" then
+                    if now - RESC.t1 >= 0.8 then
+                        RESC.state, RESC.t1 = "revive", now
+                        sendKey(true, KEY_REVIVE)
+                        firePromptNear(revivePrompt(v))
+                    end
+                elseif st == "revive" then
+                    local nb = NEARBOT
+                    local vh = v:FindFirstChildOfClass("Humanoid")
+                    if not downedModel(v, vr, vh) then
+                        rescueReset(true, 15) -- cuu xong
+                    elseif nb and nb < RESCUE_ABORT_BOT_DIST then
+                        sendKey(false, KEY_REVIVE)
+                        RESC.hold = false
+                        RESC.tries += 1
+                        if RESC.tries >= 3 then rescueReset(true, 40) else RESC.state = "go" end
+                    elseif now - RESC.t1 > RESCUE_REVIVE_HOLD then
+                        sendKey(false, KEY_REVIVE)
+                        RESC.tries += 1
+                        if RESC.tries >= 4 then
+                            rescueReset(true, 40)
+                        else
+                            RESC.t1 = now
+                            task.delay(0.3, function()
+                                if RESC.state == "revive" then
+                                    sendKey(true, KEY_REVIVE)
+                                    pcall(function() firePromptNear(revivePrompt(v)) end)
+                                end
+                            end)
+                        end
+                    end
+                end
+            end)
+        end
+    end)
+end
+
+-- ================= DUMP THONG TIN (phim F): de biet game danh dau "guc" bang gi =================
+local function dumpInfo()
+    local L = {}
+    local function add(t) L[#L + 1] = t end
+    local function dumpInst(tag, inst)
+        add("[" .. tag .. "] " .. inst:GetFullName() .. " (" .. inst.ClassName .. ")")
+        for k, v in pairs(inst:GetAttributes()) do
+            add("    attr " .. tostring(k) .. " = " .. tostring(v))
+        end
+    end
+    local function dumpPrompts(m)
+        for _, d in ipairs(m:GetDescendants()) do
+            if d:IsA("ProximityPrompt") then
+                add("    PROMPT " .. d:GetFullName() .. " action=" .. d.ActionText .. " obj=" .. d.ObjectText
+                    .. " key=" .. tostring(d.KeyboardKeyCode) .. " hold=" .. d.HoldDuration
+                    .. " enabled=" .. tostring(d.Enabled))
+            end
+        end
+    end
+    add("===== EVADE AI DUMP =====")
+    add("mobile=" .. tostring(IS_MOBILE) .. " useMove=" .. tostring(USE_MOVE) .. " VIM=" .. tostring(VIM ~= nil)
+        .. " mousemoverel=" .. tostring(mousemoverel ~= nil) .. " fireproximityprompt=" .. tostring(fireproximityprompt ~= nil))
+    dumpInst("LOCAL PLAYER", lp)
+    local ch = lp.Character
+    if ch then
+        dumpInst("MY CHAR", ch)
+        local hum = ch:FindFirstChildOfClass("Humanoid")
+        local root = ch:FindFirstChild("HumanoidRootPart")
+        if hum then
+            dumpInst("MY HUMANOID", hum)
+            add(string.format("    state=%s health=%d platformstand=%s sit=%s walkspeed=%s",
+                tostring(hum:GetState()), hum.Health, tostring(hum.PlatformStand), tostring(hum.Sit), tostring(hum.WalkSpeed)))
+        end
+        if root then add(string.format("    root up.y=%.2f", root.CFrame.UpVector.Y)) end
+        local kids = {}
+        for _, c in ipairs(ch:GetChildren()) do kids[#kids + 1] = c.ClassName .. ":" .. c.Name end
+        add("    children: " .. table.concat(kids, ", "))
+        dumpPrompts(ch)
+    end
+    add("script: DOWNED=" .. tostring(DOWNED) .. " reason=" .. tostring(downReason) .. " ui=" .. tostring(GF.downedUI))
+    add("----- NGUOI CHOI KHAC -----")
+    local n = 0
+    for _, f in ipairs(botFolders()) do
+        for _, m in ipairs(f:GetChildren()) do
+            if n < 14 and m:IsA("Model") and m ~= ch and isPlayerModel(m) then
+                n += 1
+                dumpInst("PLAYER", m)
+                local h = m:FindFirstChildOfClass("Humanoid")
+                if h then dumpInst("  HUMANOID", h) end
+                local rr = m:FindFirstChild("HumanoidRootPart")
+                if h and rr then
+                    add(string.format("    health=%d state=%s walkspeed=%s up.y=%.2f speed=%.1f",
+                        h.Health, tostring(h:GetState()), tostring(h.WalkSpeed),
+                        rr.CFrame.UpVector.Y, rr.AssemblyLinearVelocity.Magnitude))
+                end
+                add("    downedModel=" .. tostring(downedModel(m, m:FindFirstChild("HumanoidRootPart"), h)))
+                dumpPrompts(m)
+            end
+        end
+    end
+    add("----- CHU DANG HIEN TREN MAN HINH -----")
+    local pg = lp:FindFirstChildOfClass("PlayerGui")
+    if pg then
+        local c = 0
+        for _, o in ipairs(pg:GetDescendants()) do
+            if c < 60 and (o:IsA("TextLabel") or o:IsA("TextButton")) and o.Text ~= "" and #o.Text < 60
+                and not o:IsDescendantOf(gui) and shownGui(o) then
+                c += 1
+                add("    " .. o.ClassName .. " " .. o:GetFullName():sub(-70) .. " : " .. o.Text)
+            end
+        end
+    end
+    local out = table.concat(L, "\n")
+    print(out)
+    pcall(function() setclipboard(out) end)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {
+            Title = "AI Auto Play Evade", Text = "Da dump ra console (F9) va clipboard", Duration = 4,
+        })
+    end)
+end
+
+-- ================= HIGHLIGHT NGUOI GUC =================
+do
+    local HL = {}
+    task.spawn(function()
+        while RUNNING do
+            task.wait(IS_MOBILE and 0.8 or 0.5)
+            pcall(function()
+                local seen = {}
+                if HIGHLIGHT_DOWNED then
+                    for _, f in ipairs(botFolders()) do
+                        for _, m in ipairs(f:GetChildren()) do
+                            if m:IsA("Model") and m ~= lp.Character and not BOTMAP[m] and isPlayerModel(m) then
+                                local r = m:FindFirstChild("HumanoidRootPart")
+                                local h = m:FindFirstChildOfClass("Humanoid")
+                                if r and h and downedModel(m, r, h) then
+                                    seen[m] = true
+                                    local hl = HL[m]
+                                    if not hl or not hl.Parent then
+                                        hl = Instance.new("Highlight")
+                                        hl.Name = "EvadeAIDowned"
+                                        hl.Adornee = m
+                                        hl.FillTransparency = 0.35
+                                        hl.OutlineTransparency = 0
+                                        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                                        hl.Parent = HBFOLDER
+                                        HL[m] = hl
+                                    end
+                                    local col = (RESC.victim == m) and HL_COLOR_TARGET or HL_COLOR_DOWNED
+                                    hl.FillColor = col
+                                    hl.OutlineColor = col
+                                end
+                            end
+                        end
+                    end
+                end
+                for m, hl in pairs(HL) do
+                    if not seen[m] or not m.Parent then
+                        pcall(function() hl:Destroy() end)
+                        HL[m] = nil
+                    end
+                end
+            end)
+        end
+    end)
+end
+
+-- ================= LEO CAU THANG =================
+-- Khi bi ket duoi ho/cong (chay quanh mot cho >TRAP_TIME giay, hoac bi ket nhieu lan) hoac dinh ky muon len cao:
+-- tim cau thang gan nhat (ProximityPrompt "Leo treo"), tim duong toi do, nhan E, giu W de leo, den dinh thi nhay ra.
+local function ladReset()
+    LAD.state, LAD.goal, LAD.hold, LAD.climb, LAD.target = "idle", nil, false, false, nil
+    LAD.lastEnd = os.clock()
+    LAD.cool = os.clock() + 3
+end
+
+do
+    local LADDERS, HIST, blacklist = {}, {}, {}
+
+    local function scanLadders()
+        local found, n = {}, 0
+        for _, d in ipairs(workspace:GetDescendants()) do
+            n += 1
+            if n % (IS_MOBILE and 500 or 800) == 0 then
+                task.wait()
+                if not RUNNING then return end
+            end
+            if d:IsA("ProximityPrompt") then
+                local low = (d.ActionText .. " " .. d.ObjectText):lower()
+                for _, w in ipairs(LADDER_TEXTS) do
+                    if low:find(w, 1, true) then
+                        local par = d.Parent
+                        local pos = par and ((par:IsA("BasePart") and par.Position)
+                            or (par:IsA("Attachment") and par.WorldPosition))
+                        if pos then found[#found + 1] = { prompt = d, pos = pos } end
+                        break
+                    end
+                end
+            end
+        end
+        LADDERS = found
+    end
+
+    task.spawn(function()
+        while RUNNING do
+            if STATE.on and LADDER_ON then pcall(scanLadders) end
+            task.wait(IS_MOBILE and 12 or 6)
+        end
+    end)
+
+    task.spawn(function()
+        while RUNNING do
+            task.wait(1)
+            local _, _, root = getChar()
+            if STATE.on and not PAUSED and root then
+                HIST[#HIST + 1] = root.Position
+                if #HIST > TRAP_TIME then table.remove(HIST, 1) end
+            else
+                HIST = {}
+            end
+        end
+    end)
+
+    local function startLadder(my, lim, now)
+        local cand = {}
+        for _, L in ipairs(LADDERS) do
+            if L.prompt.Parent and L.prompt.Enabled
+                and not (blacklist[L.prompt] and blacklist[L.prompt] > now)
+                and flatDist(my, L.pos) < lim then
+                cand[#cand + 1] = L
+            end
+        end
+        if #cand == 0 then return false end
+        LAD.target, LAD.state, LAD.t0, LAD.tries = cand[math.random(#cand)], "go", now, 0
+        WANDER.goal = nil
+        return true
+    end
+
+    local function trapped()
+        if #HIST < TRAP_TIME then return false end
+        local c = Vector3.zero
+        for _, p in ipairs(HIST) do c += p end
+        c = c / #HIST
+        local mx = 0
+        for _, p in ipairs(HIST) do mx = math.max(mx, flatDist(p, c)) end
+        return mx < TRAP_RADIUS
+    end
+
+    task.spawn(function()
+        while RUNNING do
+            task.wait(0.15)
+            pcall(function()
+                local _, hum, root = getChar()
+                if not (LADDER_ON and STATE.on and not PAUSED and hum and root) then
+                    if LAD.state ~= "idle" then ladReset() end
+                    return
+                end
+                local now = os.clock()
+                local my = root.Position
+                local st = LAD.state
+
+                if st == "idle" then
+                    if RESC.state ~= "idle" or now < LAD.cool then return end
+                    local want = (STUCK >= 2) or trapped()
+                    local explore = LADDER_EXPLORE_EVERY > 0 and now - LAD.lastEnd > LADDER_EXPLORE_EVERY
+                        and #THREATS == 0
+                    if want or explore then
+                        local best, bd
+                        local lim = want and LADDER_MAX_DIST or 60
+                        for _, L in ipairs(LADDERS) do
+                            if L.prompt.Parent and L.prompt.Enabled
+                                and not (blacklist[L.prompt] and blacklist[L.prompt] > now) then
+                                local d = flatDist(my, L.pos)
+                                if d < lim and (not bd or d < bd) then best, bd = L, d end
+                            end
+                        end
+                        if best then
+                            LAD.target, LAD.state, LAD.t0, LAD.tries = best, "go", now, 0
+                            HIST = {}
+                        else
+                            LAD.cool = now + 5
+                            if explore then LAD.lastEnd = now end
+                        end
+                    end
+
+                elseif RESC.state ~= "idle" then
+                    ladReset()
+
+                elseif st == "go" then
+                    local L = LAD.target
+                    if not L or not L.prompt.Parent then ladReset() return end
+                    if now - LAD.t0 > 35 then
+                        blacklist[L.prompt] = now + 90
+                        ladReset()
+                        return
+                    end
+                    local dh = flatDist(my, L.pos)
+                    local d3 = (my - L.pos).Magnitude
+                    local rng = math.max(math.min(L.prompt.MaxActivationDistance, 12) - 1, 5)
+                    if dh <= 6 and d3 <= rng then
+                        LAD.goal = nil
+                        LAD.hold = true
+                        if fireproximityprompt then pcall(fireproximityprompt, L.prompt) end
+                        tapKey(KEY_CLIMB, math.max(0.25, L.prompt.HoldDuration + 0.15))
+                        LAD.state, LAD.t1, LAD.startY, LAD.bestY, LAD.lastRise = "press", now, my.Y, my.Y, now
+                    else
+                        LAD.goal = L.pos
+                    end
+
+                elseif st == "press" then
+                    if now - LAD.t1 >= 0.5 then
+                        LAD.hold, LAD.climb = false, true
+                        LAD.state, LAD.t1, LAD.lastRise = "climb", now, now
+                    end
+
+                elseif st == "climb" then
+                    if my.Y > LAD.bestY + 0.25 then
+                        LAD.bestY = my.Y
+                        LAD.lastRise = now
+                    end
+                    local risen = LAD.bestY - LAD.startY
+                    if now - LAD.t1 > 1.8 and risen < 1.5 then
+                        -- chua len duoc: thu bam E lai (toi da 3 lan)
+                        LAD.tries += 1
+                        LAD.climb = false
+                        if LAD.tries >= 3 then
+                            if LAD.target then blacklist[LAD.target.prompt] = now + 90 end
+                            ladReset()
+                        else
+                            LAD.state, LAD.t0 = "go", now
+                        end
+                    elseif (now - LAD.lastRise > 1.0 and risen >= 1.5) or now - LAD.t1 > 14 then
+                        -- toi dinh: nhay ra phia truoc
+                        LAD.climb = false
+                        LAD.state, LAD.t1 = "exit", now
+                        local look = flatUnit(root.CFrame.LookVector) or Vector3.new(0, 0, 1)
+                        LAD.goal = my + look * 25
+                        tapKey(Enum.KeyCode.Space, 0.15)
+                        pcall(function() hum.Jump = true end)
+                    end
+
+                elseif st == "exit" then
+                    if now - LAD.t1 > 2.0 then
+                        if LAD.target then blacklist[LAD.target.prompt] = now + 40 end
+                        ladReset()
+                        LAD.cool = now + 10
+                    end
+                end
+            end)
+        end
+    end)
+
+    -- ===== DI DAO NGAU HUNG: chon diem den ngau nhien (uu tien cho chua toi), tim duong that toi do =====
+    local function pickWander(my)
+        local params = newParams()
+        local bestP, bestV
+        for _ = 1, 10 do
+            local a = math.random() * math.pi * 2
+            local dist = WANDER_MIN + math.random() * (WANDER_MAX - WANDER_MIN)
+            local px, pz = my.X + math.cos(a) * dist, my.Z + math.sin(a) * dist
+            local hit = workspace:Raycast(Vector3.new(px, my.Y + 60, pz), Vector3.new(0, -160, 0), params)
+            if hit and hit.Normal.Y > 0.6 and math.abs(hit.Position.Y - my.Y) < 45 then
+                local pnt = hit.Position + Vector3.new(0, 3, 0)
+                local nearBot = false
+                for _, e in pairs(BOTMAP) do
+                    if e.part and e.part.Parent and flatDist(e.part.Position, pnt) < 70 then
+                        nearBot = true
+                        break
+                    end
+                end
+                if not nearBot then
+                    local v = visitVal(pnt) + math.random() * 0.5
+                    if not bestV or v < bestV then bestV, bestP = v, pnt end
+                end
+            end
+        end
+        return bestP
+    end
+
+    task.spawn(function()
+        while RUNNING do
+            task.wait(0.5)
+            pcall(function()
+                local _, hum, root = getChar()
+                if not (WANDER_ON and STATE.on and not PAUSED and hum and root
+                    and RESC.state == "idle" and LAD.state == "idle") then
+                    WANDER.goal = nil
+                    return
+                end
+                local now = os.clock()
+                local my = root.Position
+                local g = WANDER.goal
+                local need = (not g) or flatDist(my, g) < 10 or now - WANDER.t0 > WANDER_TIMEOUT
+                if g and now - WANDER.t0 > 3 and not NAV.busy and NAV.target and #NAV.wps == 0 then
+                    need = true -- khong tim duoc duong toi diem nay
+                end
+                if need then
+                    if g then markVisit(g, 3) end
+                    local climbing = math.random() < WANDER_LADDER_CHANCE and now >= LAD.cool
+                        and #THREATS == 0 and startLadder(my, 120, now)
+                    if not climbing then
+                        local pnt = pickWander(my)
+                        if pnt then
+                            WANDER.goal, WANDER.t0 = pnt, now
+                            NAV.wps, NAV.i = {}, 1
+                        else
+                            WANDER.goal = nil
+                        end
+                    end
+                end
+            end)
+        end
+    end)
+end
+
+-- ================= PHAT HIEN DANG GUC =================
+do
+    local attrSignal = attrDowned
+
+    task.spawn(function()
+        local onT, offT = 0, 0
+        while RUNNING do
+            task.wait(0.25)
+            local ch = lp.Character
+            local sig, why = false, ""
+            if ch then
+                local hum = ch:FindFirstChildOfClass("Humanoid")
+                local root = ch:FindFirstChild("HumanoidRootPart")
+                local a = attrSignal(ch) or (hum and attrSignal(hum)) or attrSignal(lp)
+                if a then
+                    sig, why = true, "thuoc tinh " .. a
+                elseif hum and hum.Health <= 0 then
+                    sig, why = true, "mau = 0"
+                elseif GF.downedUI then
+                    sig, why = true, "UI cho hoi sinh"
+                elseif root and math.abs(root.CFrame.UpVector.Y) < 0.5 and hum and hum.Health > 0 then
+                    sig, why = true, "nam ngang"
+                end
+            end
+            if sig then
+                onT += 0.25
+                offT = 0
+                if onT >= 0.5 and not DOWNED then
+                    DOWNED, downReason = true, why
+                end
+            else
+                offT += 0.25
+                onT = 0
+                if offT >= 1.0 and DOWNED then
+                    DOWNED, downReason = false, ""
+                end
+            end
+
+            local was = PAUSED
+            PAUSED = GF.resOpen or (GF.joinOpen and not GF.joinStale and STATE.on) or (AUTO_DOWNED_ON and DOWNED)
+            if was and not PAUSED and STATE.on then
+                recover()
+            end
+        end
+    end)
+end
+
+-- ================= THONG TIN TREN MENU =================
+do
+    local function constraintInfo(root)
+        local lv, ap, vf, bv = 0, 0, 0, 0
+        for _, c in ipairs(root:GetChildren()) do
+            if c:IsA("LinearVelocity") then lv += 1
+            elseif c:IsA("AlignPosition") then ap += 1
+            elseif c:IsA("VectorForce") then vf += 1
+            elseif c:IsA("BodyVelocity") then bv += 1 end
+        end
+        local t = {}
+        if lv > 0 then t[#t + 1] = "LV" .. lv end
+        if ap > 0 then t[#t + 1] = "AP" .. ap end
+        if vf > 0 then t[#t + 1] = "VF" .. vf end
+        if bv > 0 then t[#t + 1] = "BV" .. bv end
+        return table.concat(t, " ")
+    end
+
+    task.spawn(function()
+        local tick = 0
+        while RUNNING do
+            task.wait(INFO_EVERY)
+            tick += 1
+            U.fps.Text = math.floor(fps) .. " fps"
+            U.info.Text = string.format("Toc do: %d | nhay tu: %d | bot: %d%s%s%s%s",
+                math.floor(SPEED), jumpSpeed, BOTCOUNT,
+                NEARBOT and (" (" .. math.floor(NEARBOT) .. ")") or "",
+                AIR and " | KHONG" or "", fleeing and " | NE BOT" or "",
+                (AL.ultra and AL_ULTRA_RENDER_OFF) and " | 3D TAT" or "")
+
+            if tick % 4 == 0 then
+                local _, _, r = getChar()
+                RBINFO = r and constraintInfo(r) or ""
+            end
+
+            if not VIM and not USE_MOVE then
+                U.diag.Text = "KHONG CO VirtualInputManager: khong nhan W duoc"
+            elseif KEYERR and not USE_MOVE then
+                U.diag.Text = "LOI PHIM: " .. KEYERR:sub(1, 50)
+            elseif STEERERR then
+                U.diag.Text = "LOI LAI: " .. STEERERR:sub(1, 52)
+            elseif DIAGERR then
+                U.diag.Text = "LOI: " .. DIAGERR:sub(1, 54)
+            elseif STATE.on then
+                if USE_MOVE then
+                    U.diag.Text = string.format("move | cam:%s | lech %d | ket %d | thoang %d",
+                        camMode, math.floor(math.deg(aimErr)), STUCK, math.floor(curReach or 0))
+                else
+                    U.diag.Text = string.format("W:%s | cam:%s | lech %d | ket %d | thoang %d%s",
+                        keys.W and "giu" or "nha", camMode, math.floor(math.deg(aimErr)), STUCK,
+                        math.floor(curReach or 0),
+                        RBINFO ~= "" and (" | RB:" .. RBINFO) or "")
+                end
+            else
+                U.diag.Text = ""
+            end
+
+            if zoneOn then
+                local t = string.format("Hitbox: %d (khop NPCs: %d) | cham: %d | %s",
+                    HB_COUNT, HB_MATCH, HB_TOUCH, HB_SOLID and "cung" or "xuyen")
+                if AUTO_DOWNED_ON and DOWNED then t = "Hitbox: TAM TAT (dang guc)" end
+                if NPC_COUNT == 0 then t = t .. " | khong thay NPCs" end
+                U.hb.Text = t
+            else
+                U.hb.Text = "Hitbox: tat"
+            end
+
+            U.perf.Text = string.format("CPU/frame: quet %.1f | hb %.1f | lai %.1f ms",
+                PROF.dec, PROF.hb, PROF.rs)
+
+            if STATE.on then
+                if not getChar() then
+                    setStatus("Khong tim thay nhan vat (Humanoid/Root)")
+                elseif GF.resOpen then
+                    setStatus("Tam dung: bang ket qua" .. (AUTO_CLOSE_ON and " | dang tu dong dong" or ""))
+                elseif GF.joinOpen and not GF.joinStale then
+                    setStatus(AUTO_JOIN_ON and "Dang o menu: tu dong bam JOIN GAME" or "Tam dung: dang o menu (Join Game)")
+                elseif AUTO_DOWNED_ON and DOWNED then
+                    setStatus("Tam dung: dang guc (" .. downReason .. ")")
+                elseif RESC.state ~= "idle" then
+                    setStatus("Cuu nguoi: " .. (RESC.vi[RESC.state] or RESC.state))
+                elseif STUCK > 0 then
+                    setStatus("Bi ket | doi huong")
+                elseif #THREATS > 0 then
+                    setStatus("Ne nextbot")
+                else
+                    setStatus("Dang chay quanh map")
+                end
+            else
+                setStatus("Dang tat")
+            end
+        end
+    end)
+end
+
+-- ================= LAI NHAN VAT (LOGIC CHAY CUA BAN GOC) =================
+-- PC: W luon duoc giu. Tren dat chi giu W (camera xoay toi huong chay). Tren khong: them A/D de be huong bay.
+-- DIEN THOAI (USE_MOVE): camera van xoay nhu ban goc, nhung di chuyen bang Humanoid:Move(huong the gioi)
+--   => khong phu thuoc phim ao W/A/D, tren khong cung tu be theo huong chon.
+local STEERERR = nil
+local function steerStep(dt)
+    local _, hum, root = getChar()
+    if not RUNNING or not STATE.on or PAUSED or not hum or not root then
+        releaseKeys()
+        lastSetLook, prevFlat, lastDx = nil, nil, 0
+        fleeing = false
+        AIR = false
+        curHead = nil
+        return
+    end
+    if LAD.climb then
+        -- dang leo cau thang: chi tien toi, khong ghi de van toc / camera
+        if USE_MOVE then
+            releaseKeys()
+            hum:Move(flatUnit(root.CFrame.LookVector) or Vector3.new(0, 0, -1), false)
+        else
+            setKey("W", true)
+            setKey("A", false)
+            setKey("D", false)
+            setKey("S", false)
+        end
+        fleeing = false
+        return
+    end
+    if RESC.hold or LAD.hold then
+        releaseKeys()
+        if USE_MOVE then hum:Move(Vector3.zero, false) end
+        fleeing = false
+        return
+    end
+    local trs = os.clock()
+    dt = math.clamp(dt, 0.001, 0.1)
+    local now = trs
+
+    local airborne = hum.FloorMaterial == Enum.Material.Air
+    AIR = airborne
+
+    local cam = workspace.CurrentCamera
+    local camCF = cam.CFrame
+    local camLook = camCF.LookVector
+    local curFlat = flatUnit(camLook) or flatUnit(root.CFrame.LookVector) or Vector3.new(0, 0, -1)
+    local feet = feetY(hum, root)
+
+    -- chon lai huong chay
+    if now - lastDecide > DECIDE_EVERY then
+        lastDecide = now
+        local ok, d, hopAt, reach = pcall(chooseHeading, root, feet, curFlat)
+        if ok and d then
+            curHead, curHop, curReach = d, hopAt, reach
+            DIAGERR = nil
+        elseif not ok then
+            DIAGERR = tostring(d)
+        end
+        PROF.dec = PROF.dec * 0.8 + (os.clock() - now) * 1000 * 0.2
+    end
+    local dir = curHead or curFlat
+    fleeing = #THREATS > 0
+
+    -- co bac / vat thap phia truoc: nhay
+    if curHop and curHop <= math.max(HOP_DIST, SPEED * 0.3) then
+        HOPT = now
+    end
+
+    local curPitch = math.asin(math.clamp(camLook.Y, -1, 1))
+    local wantPitch = 0.08
+
+    local ang = math.atan2(curFlat:Cross(dir).Y, curFlat:Dot(dir))
+    aimErr = math.abs(ang)
+    local maxStep = TURN_SPEED * dt
+    local step = math.clamp(ang, -maxStep, maxStep)
+    local pitchStep = math.clamp(wantPitch - curPitch, -maxStep, maxStep)
+
+    local facing = curFlat
+
+    if camMode == "cam" then
+        -- phat hien game ghi de camera: huong camera luc nay khac huong ta dat o frame truoc
+        if lastSetLook then
+            local d = math.abs(math.atan2(curFlat:Cross(lastSetLook).Y, curFlat:Dot(lastSetLook)))
+            if d > 0.08 then badFrames += 1 else badFrames = math.max(0, badFrames - 1) end
+            if badFrames >= 8 then
+                -- chi chuyen sang che do mouse neu executor CO mousemoverel (dien thoai thuong khong co)
+                if mousemoverel then
+                    camMode = "mouse"
+                    lastSetLook = nil
+                end
+                badFrames = 0
+            end
+        end
+        local nl = CFrame.Angles(0, step, 0):VectorToWorldSpace(curFlat)
+        local pitch = curPitch + pitchStep
+        local look = Vector3.new(nl.X * math.cos(pitch), math.sin(pitch), nl.Z * math.cos(pitch))
+        cam.CFrame = CFrame.lookAt(camCF.Position, camCF.Position + look)
+        lastSetLook = nl
+        facing = nl
+    else
+        -- che do mouse: tu hieu chinh pixel/radian dua tren muc camera that su xoay
+        if prevFlat and math.abs(lastDx) > 3 then
+            local yd = math.atan2(prevFlat:Cross(curFlat).Y, prevFlat:Dot(curFlat))
+            if yd * lastDx < 0 and math.abs(yd) > 0.002 then
+                ppr = math.clamp(ppr * 0.8 + (-lastDx / yd) * 0.2, 50, 4000)
+            end
+        end
+        prevFlat = curFlat
+        local dx = -step * ppr
+        local dy = -pitchStep * ppr
+        lastDx = dx
+        local mmr = mousemoverel
+        if mmr then
+            pcall(mmr, dx, dy)
+        else
+            camMode = "cam"
+            setStatus("Executor khong co mousemoverel")
+        end
+    end
+
+    if VIM and not USE_MOVE then
+        setKey("W", true)   -- luon giu W
+        setKey("S", false)
+        -- gui lai W moi 0.5s phong khi game nha phim
+        if now - lastWRefresh > 0.5 then
+            lastWRefresh = now
+            sendKey(true, KC.W)
+        end
+
+        if airborne then
+            local v = root.AssemblyLinearVelocity
+            local vflat = Vector3.new(v.X, 0, v.Z)
+            local vf = (vflat.Magnitude > 4) and vflat.Unit or facing
+            local rv = vf:Cross(Vector3.yAxis)
+            local aerr = math.atan2(dir:Dot(rv), dir:Dot(vf)) -- duong: can be sang phai
+            local pressD, pressA = false, false
+            if aerr > AIR_DEADZONE then
+                pressD = true
+            elseif aerr < -AIR_DEADZONE then
+                pressA = true
+            end
+            if AIR_SWAP_AD then pressD, pressA = pressA, pressD end
+            setKey("D", pressD)
+            setKey("A", pressA)
+        else
+            -- cham dat: khong nhan A/D
+            setKey("D", false)
+            setKey("A", false)
+        end
+    else
+        -- dien thoai / khong co VIM: di chuyen thang theo huong the gioi (goi o RenderStep Last nen ghi de duoc joystick)
+        releaseKeys()
+        hum:Move(dir, false)
+    end
+
+    PROF.rs = PROF.rs * 0.9 + (os.clock() - trs) * 1000 * 0.1
+end
+
+RunService:BindToRenderStep("EvadeAISteer", Enum.RenderPriority.Last.Value, function(dt)
+    local ok, e = pcall(steerStep, dt)
+    if ok then
+        STEERERR = nil
+    else
+        STEERERR = tostring(e)
+    end
+end)
+
+-- ================= BAT / TAT CAC CHUC NANG =================
+local function setJump(v)
+    JUMP.on = v
+    if not v then
+        JUMP.active = false
+        setSpace(false)
+    end
+    refreshUI()
+end
+
+local function setZone(v)
+    zoneOn = v
+    if not v then
+        clearHitboxes()
+    else
+        pcall(scanBots)
+    end
+    refreshUI()
+end
+
+local function setRescue(v)
+    RESC.on = v
+    if not v then rescueReset(false) end
+    refreshUI()
+end
+
+local function setAutoClose(v)
+    AUTO_CLOSE_ON = v
+    refreshUI()
+end
+
+local function setAutoDowned(v)
+    AUTO_DOWNED_ON = v
+    if not v then
+        PAUSED = GF.resOpen or (GF.joinOpen and not GF.joinStale and STATE.on)
+    end
+    refreshUI()
+end
+
+local function setOn(v)
+    STATE.on = v
+    if v then
+        recover()
+        KEYERR, DIAGERR = nil, nil
+    else
+        fleeing = false
+        AIR = false
+        curHead = nil
+        STUCK = 0
+        forceRelease()
+        rescueReset(false)
+        ladReset()
+        if JUMP_STOPS_WITH_BOT then setJump(false) end
+        local _, hum, root = getChar()
+        if hum and root then
+            hum:Move(Vector3.zero, false)
+            hum:MoveTo(root.Position)
+        end
+        task.delay(0.15, function()
+            if RUNNING and not STATE.on then forceRelease() end
+        end)
+    end
+    refreshUI()
+end
+
+local function setAutoJoin(v)
+    AUTO_JOIN_ON = v
+    refreshUI()
+end
+
+local function setGuiVisible(v)
+    UI.setOpen(v)
+end
+
+U.btn.Activated:Connect(function() setOn(not STATE.on) end)
+do
+    local R = U.rows
+    R.jump.btn.Activated:Connect(function() setJump(not JUMP.on) end)
+    R.zone.btn.Activated:Connect(function() setZone(not zoneOn) end)
+    R.rescue.btn.Activated:Connect(function() setRescue(not RESC.on) end)
+    R.down.btn.Activated:Connect(function() setAutoDowned(not AUTO_DOWNED_ON) end)
+    R.join.btn.Activated:Connect(function() setAutoJoin(not AUTO_JOIN_ON) end)
+    R.close.btn.Activated:Connect(function() setAutoClose(not AUTO_CLOSE_ON) end)
+    R.alFull.btn.Activated:Connect(function() setAL("full", not AL.full) end)
+    R.ultra.btn.Activated:Connect(function() setAL("ultra", not AL.ultra) end)
+end
+
+-- ================= PHIM TAT (PC) =================
+track(UserInputService.InputBegan:Connect(function(input)
+    if UserInputService:GetFocusedTextBox() then return end
+    local k = input.KeyCode
+    if k == KEY_BOT then
+        setOn(not STATE.on)
+    elseif k == KEY_GUI then
+        setGuiVisible(not UI.open)
+    elseif k == KEY_JUMP then
+        setJump(not JUMP.on)
+    elseif k == KEY_HITBOX then
+        setZone(not zoneOn)
+    elseif k == KEY_AL_FULL then
+        setAL("full", not AL.full)
+    elseif k == KEY_AL_ULTRA then
+        setAL("ultra", not AL.ultra)
+    elseif k == KEY_AUTOCLOSE then
+        setAutoClose(not AUTO_CLOSE_ON)
+    elseif k == KEY_AUTOJOIN then
+        setAutoJoin(not AUTO_JOIN_ON)
+    elseif k == KEY_DOWNED then
+        setAutoDowned(not AUTO_DOWNED_ON)
+    elseif k == KEY_RESCUE then
+        setRescue(not RESC.on)
+    elseif k == KEY_DUMP then
+        pcall(dumpInfo)
+    end
+end))
+
+-- ================= KEO CUA SO / NUT NOI (gioi han trong man hinh) + KEO VAO VONG DO DE XOA SCRIPT =================
+do
+    local drag = nil
+    local BUB = UI.BUB or 54
+    local MOVE_THRESHOLD = IS_MOBILE and 12 or 6     -- ngon tay rung nhieu hon chuot
+    local function isPress(i)
+        return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
+    end
+    local function begin(kind, input)
+        drag = {
+            kind = kind, input = input, sx = input.Position.X, sy = input.Position.Y,
+            ox = (kind == "win") and UI.wx or UI.bx, oy = (kind == "win") and UI.wy or UI.by,
+            moved = false, over = false,
+        }
+    end
+    UI.head.InputBegan:Connect(function(i)
+        if isPress(i) then begin("win", i) end
+    end)
+    UI.bubble.InputBegan:Connect(function(i)
+        if isPress(i) then begin("bubble", i) end
+    end)
+
+    track(UserInputService.InputChanged:Connect(function(i)
+        if not drag then return end
+        if i.UserInputType ~= Enum.UserInputType.MouseMovement and i ~= drag.input then return end
+        local dx, dy = i.Position.X - drag.sx, i.Position.Y - drag.sy
+        if not drag.moved and (math.abs(dx) + math.abs(dy)) > MOVE_THRESHOLD then
+            drag.moved = true
+            if drag.kind == "bubble" then UI.target.Visible = true end
+        end
+        if drag.kind == "win" then
+            if drag.moved then
+                UI.wx, UI.wy = drag.ox + dx, drag.oy + dy
+                UI.layout()   -- layout tu gioi han trong man hinh
+            end
+        elseif drag.moved then
+            local bx, by = UI.clamp(drag.ox + dx, drag.oy + dy, BUB, BUB)
+            local s = UI.screen()
+            local tx, ty = s.X / 2, s.Y - 90
+            local ddx, ddy = bx + BUB / 2 - tx, by + BUB / 2 - ty
+            drag.over = (ddx * ddx + ddy * ddy) < 80 * 80
+            if drag.over then
+                bx, by = tx - BUB / 2, ty - BUB / 2     -- hut vao vong do
+                UI.target.Size = UDim2.fromOffset(78, 78)
+            else
+                UI.target.Size = UDim2.fromOffset(64, 64)
+            end
+            UI.bx, UI.by = bx, by
+            UI.bubble.Position = UDim2.fromOffset(bx, by)
+        end
+    end))
+    track(UserInputService.InputEnded:Connect(function(i)
+        if not drag then return end
+        if not (i == drag.input or i.UserInputType == Enum.UserInputType.MouseButton1) then return end
+        local d = drag
+        drag = nil
+        if d.kind == "bubble" then
+            UI.target.Visible = false
+            UI.target.Size = UDim2.fromOffset(64, 64)
+            if d.over then
+                if killSelf then killSelf() end      -- xoa / vo hieu hoa toan bo script
+            elseif not d.moved then
+                UI.setOpen(true)                      -- chi bam: mo lai menu
+            end
+        end
+    end))
+end
+
+-- ================= TU HUY =================
+local KILLED = false
+killSelf = function()
+    if KILLED then return end
+    KILLED = true
+    RUNNING = false
+    STATE.on = false
+    JUMP.on = false
+    pcall(function() RunService:UnbindFromRenderStep("EvadeAISteer") end)
+    for _, c in ipairs(CONNS) do
+        pcall(function() c:Disconnect() end)
+    end
+    if AL_CLEANUP then pcall(AL_CLEANUP) end   -- bat lai render 3D neu dang o antilag toan dien
+    forceRelease()
+    pcall(rescueReset, false)
+    pcall(ladReset)
+    pcall(function()
+        local _, hum, root = getChar()
+        if hum then hum:Move(Vector3.zero, false) end
+    end)
+    pcall(function() HBFOLDER:Destroy() end)
+    pcall(function() gui:Destroy() end)
+    if env.EvadeAutoPlayStop == killSelf then env.EvadeAutoPlayStop = nil end
+end
+env.EvadeAutoPlayStop = killSelf
+
+task.spawn(function()
+    while RUNNING do
+        task.wait(0.2)
+        if env.EvadeAutoPlayGen ~= MYGEN then
+            killSelf()
+            break
+        end
+    end
+end)
+
+refreshUI()
+UI.setOpen(true)
+print("[EvadeAIAutoPlay] Da tai xong (ban hop #" .. MYGEN .. ") | thiet bi: " .. (IS_MOBILE and "DIEN THOAI" or "PC")
+    .. " | di chuyen: " .. (USE_MOVE and "Humanoid:Move" or "phim ao W/A/D") .. ". "
+    .. (IS_MOBILE and "Bam nut AI trong menu de bat." or
+        (keyLabel(KEY_BOT) .. ": bat/tat AI | " .. keyLabel(KEY_GUI) .. ": an/hien menu | "
+            .. keyLabel(KEY_AL_ULTRA) .. ": antilag toan dien")))
